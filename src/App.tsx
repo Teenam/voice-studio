@@ -168,7 +168,9 @@ export default function App() {
         E.local.load("words")
         const w = await E.local.words(ft.audio16k)
         if (w && w.length) {
-          const updated: Take = { ...take, words: w, wordSource: "whisper-browser", soundWords: findSoundWords(w), transcript: w.map(x => x.w).join(" ") }
+          const span = w[w.length - 1].end - w[0].start
+          const wpm = span > 0.5 ? Math.round((w.length / span) * 60) : take.wpm
+          const updated: Take = { ...take, words: w, wpm, wordSource: "whisper-browser", soundWords: findSoundWords(w), transcript: w.map(x => x.w).join(" ") }
           await db.saveTake(updated)
           setTakes(ts => ts.map(t => (t.id === updated.id ? updated : t)))
         }
