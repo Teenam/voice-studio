@@ -42,8 +42,10 @@ versions), `versionId`, `stale` (line text changed since the take), `words[{w,st
 
 ## Better word times on a Mac
 
-`python3 scripts/align.py <episode>/vo` re-times every take with whisper.cpp and rewrites
-`timeline.json` (needs `brew install whisper-cpp`, ffmpeg and a ggml model).
+`python3 scripts/align.py <episode>/vo` re-times every take and rewrites `timeline.json`.
+It prefers [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (the engine
+inside the Handy app) with Handy's Parakeet model, and falls back to whisper.cpp. Build
+instructions are at the top of the script.
 
 ## Develop
 
