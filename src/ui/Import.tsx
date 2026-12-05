@@ -1,5 +1,6 @@
 import { useState } from "react"
 import { parseScript } from "../lib/script"
+import { SAMPLE_SCRIPT } from "../lib/sample-script"
 
 const slug = (s: string) =>
   s
@@ -29,9 +30,19 @@ export function Import(props: { onCreate: (name: string, episode: string, text: 
         Paste the script or open the <code>script.md</code> file. A table with a <b>Voice</b> column is read line by line; the
         <b> On screen</b> column comes along as a note. Anything else: one line per row. The script stays on this device.
       </p>
-      <label className="file">
-        Open a file… <input type="file" accept=".md,.txt,text/*" onChange={e => onFile(e.target.files?.[0])} />
-      </label>
+      <div className="row">
+        <label className="file">
+          Open a file… <input type="file" accept=".md,.txt,text/*" onChange={e => onFile(e.target.files?.[0])} />
+        </label>
+        <button
+          onClick={() => {
+            setText(SAMPLE_SCRIPT)
+            setEpisode("practice")
+          }}
+        >
+          Try a practice script
+        </button>
+      </div>
       <textarea value={text} onChange={e => setText(e.target.value)} placeholder="Paste the script here" rows={12} />
       <div className="row">
         <label>

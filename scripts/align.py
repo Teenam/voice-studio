@@ -18,6 +18,7 @@ import argparse
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -47,50 +48,30 @@ def find_handy_model() -> Path | None:
     return Path(hits[0]) if hits else None
 
 
-def merge_tokens(rows: list[dict]) -> list[dict]:
-    """Token rows → words: a token starting with a space (or the first) opens a new word."""
-    words: list[dict] = []
-    for r in rows:
-        text = r.get("text", "")
-        t0, t1 = r.get("t0_ms", 0) / 1000, r.get("t1_ms", 0) / 1000
-        if not text.strip():
-            continue
-        if not words or text[:1].isspace() or text.startswith("▁"):
-            words.append({"w": text.strip().lstrip("▁"), "start": round(t0, 3), "end": round(t1, 3)})
-        else:
-            words[-1]["w"] += text.strip()
-            words[-1]["end"] = round(t1, 3)
-    return words
+WORD_LINE = re.compile(r"^\s*\[\s*([\d.]+)\s*->\s*([\d.]+)\]\s+(.+?)\s*$")
 
 
 def parakeet_words(wavs: list[Path], model: Path, cli: Path) -> dict[str, list[dict]]:
+    """Run transcribe-cli per take and read its "words:" block ("[ 0.56 ->  0.64] What")."""
     out: dict[str, list[dict]] = {}
     with tempfile.TemporaryDirectory() as tmp:
-        lst = Path(tmp) / "list.txt"
-        mapping = {}
         for i, wav in enumerate(wavs):
             w16 = Path(tmp) / f"{i}.wav"
             to16k(wav, w16)
-            mapping[str(w16)] = wav.name
-        lst.write_text("\n".join(mapping) + "\n")
-        for mode in ("word", "token"):
-            r = subprocess.run([str(cli), "-m", str(model), "--batch", str(lst), "--batch-jsonl", "--timestamps", mode], capture_output=True, text=True)
+            r = subprocess.run([str(cli), "-m", str(model), "--timestamps", "token", str(w16)], capture_output=True, text=True)
             if r.returncode != 0:
-                continue
+                sys.exit(f"transcribe-cli failed on {wav.name}:\n{r.stderr[-2000:]}")
+            words, in_words = [], False
             for line in r.stdout.splitlines():
-                line = line.strip()
-                if not line.startswith("{"):
+                if line.startswith("words:"):
+                    in_words = True
                     continue
-                row = json.loads(line)
-                name = mapping.get(row.get("file", ""), row.get("file", ""))
-                segs = row.get("segments", [])
-                if mode == "word":
-                    out[name] = [{"w": s["text"].strip(), "start": round(s["t0_ms"] / 1000, 3), "end": round(s["t1_ms"] / 1000, 3)} for s in segs if s.get("text", "").strip()]
-                else:
-                    out[name] = merge_tokens(segs)
-            if out:
-                return out
-        sys.exit(f"transcribe-cli failed:\n{r.stderr[-2000:]}")
+                if in_words:
+                    m = WORD_LINE.match(line)
+                    if not m:
+                        break
+                    words.append({"w": m.group(3), "start": float(m.group(1)), "end": float(m.group(2))})
+            out[wav.name] = words
     return out
 
 
