@@ -1,26 +1,54 @@
-# Voice-Activated Teleprompter
+# Voice Studio
 
-I do not charge anything to create and maintain these open-source projects. But if you would like to say "thanks" for this project, feel free to send any amount through Paypal using the button below. I appreciate your support!
+A voiceover recording studio in the browser, for Mac and iPhone. You read a script from a
+teleprompter that follows your voice; each line is saved as its own take (raw WAV, the
+browser's noise suppression, echo cancellation and auto-gain off, so breaths and sighs
+survive). While you read it shows a loudness/pitch/pace meter and live tags for non-word
+sounds (sigh, laugh, gasp, groan, breath, sniff…). A producer chat (any OpenRouter model)
+rewrites a line and checks the lines after it. Every edit is a new script version; takes
+stay tied to the version they were read from. Export writes one WAV per chosen take,
+`full.wav` and `timeline.json` for building visuals.
 
-[![](donate.png)](https://www.paypal.com/donate/?hosted_button_id=49UXY8F6VVYFA)
+Live: https://teenam.github.io/voice-studio/
 
-This web-based single-page application (SPA) is a voice-activated teleprompter, i.e., it automatically scrolls the text you are reading as you are reading it. It is built using [Vite](https://vitejs.dev/), [React](https://react.dev/), [Redux](https://redux.js.org/), and [Bulma](https://bulma.io/). I routinely use it with my [Elgato Prompter](https://www.elgato.com/us/en/p/prompter) to create [my own YouTube videos](https://www.youtube.com/@darkskygeek). Such software already exists, but it is either rather expensive, or not robust enough. For example, the free online software created by Teleprompter Mirror [[link](https://telepromptermirror.com/telepromptersoftware.htm)] easily gets confused if you go off script or mispronounce too many words, and as a result, it will stop auto-scrolling. This is why I built this app.
+## Privacy
 
-**Note:** It supports Dutch, English, French, German, Italian, Brazilian Portuguese, Spanish, and Swedish speech recognition. The app automatically detects your browser language and defaults accordingly, but you can manually select your preferred language using the dropdown in the toolbar. It was tested only in the Chrome web browser and may not work in other web browsers!
+Scripts, takes and your API key live in your browser (IndexedDB) only. Nothing is uploaded
+except producer requests to OpenRouter. Speech-to-text and sound tagging run on the device.
 
-You can try it live [here](https://jlecomte.github.io/voice-activated-teleprompter/dist/).
+## How takes are cut
 
-**Instructions:** Once you've opened the live demo, click on the `Edit` button in the toolbar. Paste your script into the content area and click on the `Edit` button again to validate. Then, click on the `Play` button in the toolbar and start reading your script. If you need to take a break, you can click on the `Stop` button at any time, and then later resume the transcription by clicking on the `Play` button again. You can also click on individual words in your script to reset the transcription to a specific index in case you need to re-read a section of your script.
+Leave about a second of silence between lines. A take starts when you speak and ends on
+silence. If the speech engine heard less than ~60% of the line, the take is marked "stopped
+early" and the line stays put: read it again. Keys: Space start/end a take, Backspace throw
+the current take away, ↑/↓ change line, M mic on/off.
 
-**Hints:** You can add inline hints to your script by wrapping text in square brackets, e.g. `[pause here]` or `[look at camera]`. Hints are displayed in the teleprompter text but are ignored by the speech recognition engine, so they won't interfere with auto-scrolling.
+## On-device models (downloaded once, cached by the browser)
 
-**Keyboard Shortcuts:** While the teleprompter is running (not in edit mode), the following keyboard shortcuts are available:
+| Job | Model | Size |
+| --- | --- | --- |
+| Following your voice | onnx-community/moonshine-base-ONNX (WebGPU, else WASM) | ~60–155 MB |
+| Word times after each take | onnx-community/whisper-base.en_timestamped (WASM q8) | ~77 MB |
+| Sound tags | YAMNet via MediaPipe Tasks Audio | 4 MB |
 
-| Key | Action |
-|-----|--------|
-| `Space` | Start/stop the teleprompter |
-| `Escape` | Stop the teleprompter |
-| `Arrow Up` | Jump back 15 words |
-| `Arrow Down` | Jump forward 15 words |
-| `Arrow Left` | Jump back 5 words |
-| `Arrow Right` | Jump forward 5 words |
+## timeline.json (schema `voice-studio/timeline@1`)
+
+Times are seconds from the start of each take's own WAV; `offsetSec` places the take inside
+`full.wav` (takes joined with `full.gapSec` of silence). Per take: `lineId` (stable across
+versions), `versionId`, `stale` (line text changed since the take), `words[{w,start,end}]`,
+`wordSource`, `sounds[{label,start,end,score}]`, `soundWords`, `meter[{t,db,pitchHz}]`,
+`meterSummary`. `script.lines[]` carries `text`, `spoken` (without `[tags]`), `tags` and the
+`note` (the script's "On screen" column).
+
+## Better word times on a Mac
+
+`python3 scripts/align.py <episode>/vo` re-times every take with whisper.cpp and rewrites
+`timeline.json` (needs `brew install whisper-cpp`, ffmpeg and a ggml model).
+
+## Develop
+
+    npm install
+    npm run dev
+
+Based on [jlecomte/voice-activated-teleprompter](https://github.com/jlecomte/voice-activated-teleprompter)
+(MIT); its Levenshtein word matcher (`src/lib/speech-matcher.ts`) does the voice following.

@@ -1,13 +1,464 @@
-import { NavBar } from "./features/navbar/NavBar"
-import { Content } from "./features/content/Content"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { AudioEngine, listInputs } from "./lib/audio-engine"
+import { Recorder, type FinishedTake, type LiveState } from "./lib/recorder"
+import { SoundTagger } from "./lib/sound-tagger"
+import { BrowserSTT, LocalSTT, type ModelStatus } from "./lib/stt"
+import { db, requestPersistence, uid } from "./lib/storage"
+import { deriveVersion, newLineId, parseScript, toMarkdown } from "./lib/script"
+import { findSoundWords } from "./lib/sound-words"
+import { buildExport, canWriteFolders, shareZip, writeToFolder } from "./lib/export"
+import { encodeWav } from "./lib/wav"
+import { Producer, type Fix } from "./lib/producer"
+import { defaultSettings, type Project, type ScriptVersion, type Settings as S, type Take } from "./lib/types"
+import { Import } from "./ui/Import"
+import { Prompter } from "./ui/Prompter"
+import { Dock } from "./ui/Dock"
+import { Panel, type Tab } from "./ui/Panel"
+import { Checklist, Settings } from "./ui/Settings"
 
-const App = () => {
+const idleLive: LiveState = { phase: "idle", db: -90, floor: -60, pitchHz: null, energy: 0, lively: 0, wpm: null, elapsed: 0, liveText: "", tokenIndex: -1, progress: 0, tags: [] }
+
+export default function App() {
+  const [settings, setSettings] = useState<S>(defaultSettings)
+  const [loaded, setLoaded] = useState(false)
+  const [projects, setProjects] = useState<Project[]>([])
+  const [project, setProject] = useState<Project | null>(null)
+  const [versions, setVersions] = useState<ScriptVersion[]>([])
+  const [takes, setTakes] = useState<Take[]>([])
+  const [current, setCurrent] = useState(0)
+  const [selected, setSelected] = useState<number | null>(null)
+  const [tab, setTab] = useState<Tab>("takes")
+  const [live, setLive] = useState<LiveState>(idleLive)
+  const [micOn, setMicOn] = useState(false)
+  const [inputs, setInputs] = useState<MediaDeviceInfo[]>([])
+  const [message, setMessage] = useState("")
+  const [showSettings, setShowSettings] = useState(false)
+  const [showImport, setShowImport] = useState(false)
+  const [showNotes, setShowNotes] = useState(false)
+  const [modelStatus, setModelStatus] = useState<ModelStatus>({ live: "not loaded", words: "not loaded" })
+  const [tagStatus, setTagStatus] = useState("not loaded")
+  const [persisted, setPersisted] = useState(false)
+  const [toast, setToast] = useState("")
+
+  const version = useMemo(() => versions.find(v => v.id === project?.currentVersionId) ?? null, [versions, project])
+
+  // Engines live for the whole session.
+  const eng = useRef<{ audio: AudioEngine; tagger: SoundTagger; local: LocalSTT; browser: BrowserSTT; rec: Recorder } | null>(null)
+  if (!eng.current) {
+    const audio = new AudioEngine()
+    const tagger = new SoundTagger()
+    const local = new LocalSTT()
+    const browser = new BrowserSTT()
+    const rec = new Recorder(audio, tagger, local, browser, { silenceSec: 1, soundThreshold: 0.25, engine: "local" })
+    eng.current = { audio, tagger, local, browser, rec }
+  }
+  const E = eng.current
+
+  // Latest state for engine callbacks.
+  const st = useRef({ settings, project, version, takes, current })
+  st.current = { settings, project, version, takes, current }
+
+  useEffect(() => {
+    ;(async () => {
+      const s = await db.settings()
+      setSettings(s)
+      const ps = (await db.projects()).sort((a, b) => b.createdAt - a.createdAt)
+      setProjects(ps)
+      if (ps[0]) await openProject(ps[0])
+      setPersisted(await requestPersistence())
+      setLoaded(true)
+    })()
+    E.local.onStatus = setModelStatus
+    E.rec.onState = setLive
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    E.rec.opts = { silenceSec: settings.silenceSec, soundThreshold: settings.soundThreshold, engine: settings.engine }
+    if (loaded) db.saveSettings(settings)
+  }, [settings, loaded, E])
+
+  useEffect(() => {
+    if (version) E.rec.setLine(version.lines[current]?.text ?? "")
+  }, [version, current, E])
+
+  const flash = (m: string) => {
+    setToast(m)
+    setTimeout(() => setToast(t => (t === m ? "" : t)), 4000)
+  }
+
+  async function openProject(p: Project) {
+    setProject(p)
+    setVersions(await db.versions(p.id))
+    setTakes(await db.takes(p.id))
+    setCurrent(0)
+    setSelected(null)
+  }
+
+  const createProject = async (name: string, episode: string, text: string) => {
+    const { lines } = parseScript(text)
+    const pid = uid("p")
+    const v: ScriptVersion = { id: uid("v"), projectId: pid, parentId: null, createdAt: Date.now(), label: "Imported", lines }
+    const p: Project = { id: pid, name, episode, currentVersionId: v.id, createdAt: Date.now() }
+    await db.saveVersion(v)
+    await db.saveProject(p)
+    setProjects([p, ...projects])
+    setShowImport(false)
+    await openProject(p)
+  }
+
+  const commitVersion = async (v: ScriptVersion) => {
+    await db.saveVersion(v)
+    const p = { ...st.current.project!, currentVersionId: v.id }
+    await db.saveProject(p)
+    setVersions(vs => [...vs, v])
+    setProject(p)
+    return v
+  }
+
+  // ---- Takes ----
+  const onTake = useCallback(
+    async (ft: FinishedTake) => {
+      const { project, version, takes, current, settings } = st.current
+      if (!project || !version) return
+      const line = version.lines[current]
+      if (!line) return
+      const n = takes.filter(t => t.lineId === line.id).length + 1
+      const words = ft.liveText ? ft.liveText.split(/\s+/).length : 0
+      const take: Take = {
+        id: uid("t"),
+        projectId: project.id,
+        lineId: line.id,
+        versionId: version.id,
+        lineText: line.text,
+        n,
+        createdAt: Date.now(),
+        sampleRate: ft.sampleRate,
+        durationSec: ft.durationSec,
+        transcript: ft.liveText,
+        words: [],
+        wordSource: "none",
+        sounds: ft.sounds,
+        soundWords: [],
+        meter: ft.meter,
+        wpm: ft.voicedSec > 0.5 && words ? Math.round((words / ft.voicedSec) * 60) : null,
+        kept: false,
+        incomplete: ft.incomplete,
+      }
+      await db.saveWav(take.id, encodeWav(ft.samples, ft.sampleRate))
+      await db.saveTake(take)
+      setTakes(ts => [...ts, take])
+      if (ft.incomplete) {
+        setMessage(`Line ${current + 1} stopped early (take ${n} kept) — read it again`)
+      } else if (settings.autoAdvance) {
+        if (current + 1 < version.lines.length) {
+          setCurrent(current + 1)
+          setMessage(`Line ${current + 1}, take ${n} saved`)
+        } else {
+          setMessage("Last line done — export when ready")
+          E.rec.disarm()
+          return
+        }
+      } else {
+        setMessage(`Take ${n} saved`)
+      }
+      if (settings.autoAdvance || ft.incomplete) setTimeout(() => E.rec.arm(), 50)
+      // Word times on the device, after the take.
+      if (settings.wordTimes) {
+        E.local.load("words")
+        const w = await E.local.words(ft.audio16k)
+        if (w && w.length) {
+          const updated: Take = { ...take, words: w, wordSource: "whisper-browser", soundWords: findSoundWords(w), transcript: w.map(x => x.w).join(" ") }
+          await db.saveTake(updated)
+          setTakes(ts => ts.map(t => (t.id === updated.id ? updated : t)))
+        }
+      }
+    },
+    [E],
+  )
+  useEffect(() => {
+    E.rec.onTake = onTake
+  }, [E, onTake])
+
+  // ---- Mic ----
+  const startMic = async (file?: File) => {
+    try {
+      if (file) {
+        await E.audio.startFile(file)
+        E.audio.onEnded = () => setMessage("Test file finished")
+      } else {
+        await E.audio.startMic(settings.deviceId || undefined)
+        setInputs(await listInputs())
+      }
+      E.tagger.load()?.then(() => setTagStatus(E.tagger.status))
+      setTagStatus(E.tagger.status)
+      if (settings.engine === "local") E.local.load("live")
+      if (settings.wordTimes) E.local.load("words")
+      E.rec.attach()
+      E.rec.arm()
+      setMicOn(true)
+      const i = E.audio.info
+      if (i && !i.processingOff) flash("The browser kept some voice processing on; breaths may be softened.")
+    } catch (e) {
+      flash("Mic error: " + String((e as Error).message))
+    }
+  }
+  const stopMic = async () => {
+    E.rec.disarm()
+    E.rec.detach()
+    await E.audio.stop()
+    setMicOn(false)
+    setLive(idleLive)
+  }
+  const toggleMic = () => (micOn ? stopMic() : startMic())
+  if (import.meta.env.DEV) (window as unknown as { __vs: object }).__vs = { startFile: (b: Blob) => stopMic().then(() => startMic(b as File)), E }
+
+  const tap = () => {
+    if (!micOn) return
+    if (live.phase === "recording") E.rec.forceStop()
+    else E.rec.forceStart()
+  }
+
+  // Keyboard
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT")) return
+      if (e.code === "Space") {
+        e.preventDefault()
+        tap()
+      } else if (e.code === "Backspace") {
+        e.preventDefault()
+        E.rec.discard()
+      } else if (e.code === "KeyM") toggleMic()
+      else if ((e.code === "ArrowDown" || e.code === "ArrowUp") && live.phase !== "recording" && version) {
+        e.preventDefault()
+        setCurrent(c => Math.max(0, Math.min(version.lines.length - 1, c + (e.code === "ArrowDown" ? 1 : -1))))
+      }
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  })
+
+  // ---- Script edits ----
+  const editLine = async (lineId: string, text: string, label?: string) => {
+    const v = st.current.version!
+    const idx = v.lines.findIndex(l => l.id === lineId)
+    return commitVersion(deriveVersion(v, label ?? `Line ${idx + 1} edited`, ls => ls.map(l => (l.id === lineId ? { ...l, text } : l))))
+  }
+  const applyFixes = async (fixes: Fix[], label: string) => {
+    if (!fixes.length) return
+    const v = st.current.version!
+    await commitVersion(deriveVersion(v, label, ls => ls.map(l => ({ ...l, text: fixes.find(f => f.lineId === l.id)?.text ?? l.text }))))
+    flash(`${fixes.length} line(s) changed — they now need a new take`)
+  }
+  const insertAfter = async (lineId: string) => {
+    const v = st.current.version!
+    const idx = v.lines.findIndex(l => l.id === lineId)
+    await commitVersion(deriveVersion(v, `Line inserted after ${idx + 1}`, ls => [...ls.slice(0, idx + 1), { id: newLineId(), text: "New line" }, ...ls.slice(idx + 1)]))
+    setSelected(idx + 1)
+    setTab("line")
+  }
+  const deleteLine = async (lineId: string) => {
+    const v = st.current.version!
+    const idx = v.lines.findIndex(l => l.id === lineId)
+    await commitVersion(deriveVersion(v, `Line ${idx + 1} removed`, ls => ls.filter(l => l.id !== lineId)))
+    setSelected(null)
+  }
+  const openVersion = async (id: string) => {
+    const p = { ...project!, currentVersionId: id }
+    await db.saveProject(p)
+    setProject(p)
+    setCurrent(0)
+  }
+
+  // ---- Export ----
+  const doExport = async (pickNew = false) => {
+    if (!project || !version) return
+    try {
+      flash("Building export…")
+      const { files, missing } = await buildExport(project, version, takes)
+      const note = missing.length ? ` (no take yet for line ${missing.join(", ")})` : ""
+      if (canWriteFolders()) {
+        const where = await writeToFolder(files, pickNew)
+        flash(`Saved ${Object.keys(files).length} files to ${where}${note}`)
+      } else {
+        const how = await shareZip(files, project.episode || "episode")
+        flash(`Zip ${how}${note}`)
+      }
+    } catch (e) {
+      if ((e as Error).name !== "AbortError") flash("Export failed: " + String((e as Error).message))
+    }
+  }
+  const downloadScript = () => {
+    if (!project || !version) return
+    const a = document.createElement("a")
+    a.href = URL.createObjectURL(new Blob([toMarkdown(project.name, version.lines)], { type: "text/markdown" }))
+    a.download = "script.md"
+    a.click()
+  }
+
+  const producer = useMemo(() => (settings.openrouterKey ? new Producer(settings.openrouterKey, settings.model, settings.producerBrief) : null), [settings.openrouterKey, settings.model, settings.producerBrief])
+
+  if (!loaded) return <div className="loading">Loading…</div>
+  if (!project || !version || showImport)
+    return (
+      <div className="app">
+        <Import onCreate={createProject} onCancel={project ? () => setShowImport(false) : undefined} />
+        {!project && <Checklist />}
+      </div>
+    )
+
+  const selLine = selected !== null ? version.lines[selected] ?? null : null
+  const doneCount = version.lines.filter(l => takes.some(t => t.lineId === l.id && t.lineText === l.text && !t.incomplete)).length
+  const isApple = /iPhone|iPad/.test(navigator.userAgent)
+  const standalone = window.matchMedia?.("(display-mode: standalone)").matches
+
   return (
-    <div className="app">
-      <NavBar />
-      <Content />
+    <div className={"app studio " + (selLine ? "with-panel" : "")}>
+      <header className="top">
+        <select
+          className="project"
+          value={project.id}
+          onChange={e => {
+            const p = projects.find(x => x.id === e.target.value)
+            if (p) openProject(p)
+          }}
+        >
+          {projects.map(p => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+        <span className="muted small">
+          {version.label} · {doneCount}/{version.lines.length} lines read
+        </span>
+        <div className="grow" />
+        <select
+          className="input-pick"
+          value={settings.deviceId}
+          title="Microphone"
+          onChange={async e => {
+            setSettings({ ...settings, deviceId: e.target.value })
+            if (micOn) {
+              await stopMic()
+              setTimeout(() => startMic(), 100)
+            }
+          }}
+        >
+          <option value="">Default mic</option>
+          {inputs.map(d => (
+            <option key={d.deviceId} value={d.deviceId}>
+              {d.label || "Mic " + d.deviceId.slice(0, 4)}
+            </option>
+          ))}
+        </select>
+        <button onClick={() => setShowNotes(!showNotes)} title="Show the On screen column">
+          {showNotes ? "Hide notes" : "Notes"}
+        </button>
+        <button
+          onClick={() => {
+            setSelected(selected ?? current)
+            setTab("versions")
+          }}
+        >
+          Versions
+        </button>
+        <button className="primary" onClick={() => doExport()} title={canWriteFolders() ? "Writes into <episode folder>/vo/" : "Makes a zip"}>
+          Export
+        </button>
+        {canWriteFolders() && (
+          <button onClick={() => doExport(true)} title="Pick a different episode folder">
+            …
+          </button>
+        )}
+        <button onClick={downloadScript} title="Download this version as script.md">
+          ⤓ md
+        </button>
+        <button onClick={() => setShowSettings(true)}>⚙︎</button>
+      </header>
+
+      {isApple && !standalone && !persisted && (
+        <div className="banner">Add to Home Screen (Share → Add to Home Screen) so Safari doesn't clear your takes after a week away.</div>
+      )}
+
+      <main className="main">
+        <Prompter
+          lines={version.lines}
+          takes={takes}
+          current={current}
+          tokenIndex={live.phase === "recording" || live.phase === "finishing" ? live.tokenIndex : -1}
+          recording={live.phase === "recording"}
+          fontSize={settings.fontSize}
+          showNotes={showNotes}
+          selectedId={selLine?.id ?? null}
+          onSelect={i => {
+            if (live.phase !== "recording") setCurrent(i)
+            setSelected(i)
+          }}
+        />
+        {selLine !== null || tab === "versions" ? (
+          selected !== null && (
+            <Panel
+              tab={tab}
+              setTab={setTab}
+              line={selLine}
+              lineIndex={selected}
+              version={version}
+              versions={versions}
+              takes={takes}
+              producer={producer}
+              onClose={() => setSelected(null)}
+              onTakeChange={async t => {
+                await db.saveTake(t)
+                setTakes(ts => ts.map(x => (x.id === t.id ? t : x)))
+              }}
+              onTakeDelete={async t => {
+                await db.deleteTake(t.id)
+                setTakes(ts => ts.filter(x => x.id !== t.id))
+              }}
+              onEditLine={editLine}
+              onApplyFixes={applyFixes}
+              onInsertAfter={insertAfter}
+              onDeleteLine={deleteLine}
+              onOpenVersion={openVersion}
+            />
+          )
+        ) : null}
+      </main>
+
+      <Dock live={live} micOn={micOn} message={message} onMic={toggleMic} onTap={tap} onDiscard={() => E.rec.discard()} />
+
+      {showSettings && (
+        <Settings
+          settings={settings}
+          onChange={setSettings}
+          onClose={() => setShowSettings(false)}
+          modelStatus={modelStatus}
+          tagStatus={tagStatus}
+          inputInfo={E.audio.info ? `${E.audio.info.label} · ${E.audio.info.sampleRate} Hz · browser processing ${E.audio.info.processingOff ? "off" : "partly on"}` : ""}
+          persisted={persisted}
+          onTestFile={f => {
+            setShowSettings(false)
+            stopMic().then(() => startMic(f))
+          }}
+          onNewScript={() => {
+            setShowSettings(false)
+            setShowImport(true)
+          }}
+          onDeleteProject={async () => {
+            await stopMic()
+            await db.deleteProject(project.id)
+            const ps = projects.filter(p => p.id !== project.id)
+            setProjects(ps)
+            setShowSettings(false)
+            if (ps[0]) openProject(ps[0])
+            else setProject(null)
+          }}
+        />
+      )}
+      {toast && <div className="toast">{toast}</div>}
     </div>
   )
 }
-
-export default App

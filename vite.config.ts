@@ -1,15 +1,9 @@
 import { defineConfig } from "vite"
 import react from "@vitejs/plugin-react"
-import { resolve } from "path"
 
 export default defineConfig({
+  base: "/voice-studio/",
   plugins: [react()],
-  server: {
-    open: true,
-  },
-  resolve: {
-    alias: {
-      bulma: resolve(__dirname, "node_modules/bulma/bulma.sass"),
-    },
-  },
+  worker: { format: "es" },
+  optimizeDeps: { exclude: ["@huggingface/transformers"] },
 })
