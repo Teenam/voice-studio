@@ -15,6 +15,7 @@ import { Prompter } from "./ui/Prompter"
 import { Dock } from "./ui/Dock"
 import { Panel, type Tab } from "./ui/Panel"
 import { Checklist, Settings } from "./ui/Settings"
+import { Icon } from "./ui/Icon"
 
 const idleLive: LiveState = { phase: "idle", db: -90, floor: -60, pitchHz: null, energy: 0, lively: 0, wpm: null, elapsed: 0, liveText: "", tokenIndex: -1, progress: 0, tags: [] }
 
@@ -356,10 +357,11 @@ export default function App() {
             </option>
           ))}
         </select>
-        <button onClick={() => setShowNotes(!showNotes)} title="Show the On screen column">
+        <button className="quiet" onClick={() => setShowNotes(!showNotes)} title="Show the On screen column">
           {showNotes ? "Hide notes" : "Notes"}
         </button>
         <button
+          className="quiet"
           onClick={() => {
             setSelected(selected ?? current)
             setTab("versions")
@@ -371,14 +373,16 @@ export default function App() {
           Export
         </button>
         {canWriteFolders() && (
-          <button onClick={() => doExport(true)} title="Pick a different episode folder">
-            …
+          <button className="icon-btn" onClick={() => doExport(true)} title="Export to a different episode folder" aria-label="Export to a different folder">
+            <Icon name="folder" />
           </button>
         )}
-        <button onClick={downloadScript} title="Download this version as script.md">
-          ⤓ md
+        <button className="icon-btn" onClick={downloadScript} title="Download this version as script.md" aria-label="Download script.md">
+          <Icon name="download" />
         </button>
-        <button onClick={() => setShowSettings(true)}>⚙︎</button>
+        <button className="icon-btn" onClick={() => setShowSettings(true)} title="Settings" aria-label="Settings">
+          <Icon name="settings" />
+        </button>
       </header>
 
       {isApple && !standalone && !persisted && (

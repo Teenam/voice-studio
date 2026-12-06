@@ -1,5 +1,5 @@
 import type { LiveState } from "../lib/recorder"
-import { TAG_EMOJI } from "../lib/sound-tagger"
+import { Icon } from "./Icon"
 import { findSoundWordsInText } from "../lib/sound-words"
 
 const PHASE_TEXT: Record<string, string> = {
@@ -24,8 +24,8 @@ export function Dock(props: {
   const tags = dedupe(live.tags)
   return (
     <div className="dock">
-      <button className={"mic " + (props.micOn ? "on" : "")} onClick={props.onMic} title="Mic on/off (M)">
-        {props.micOn ? "■" : "●"}
+      <button className={"mic " + (props.micOn ? "on" : "")} onClick={props.onMic} title="Mic on/off (M)" aria-label={props.micOn ? "Turn mic off" : "Turn mic on"}>
+        <Icon name={props.micOn ? "stop" : "mic"} size={22} fill={props.micOn} />
       </button>
       <div className="dock-main">
         <div className="phase">
@@ -35,7 +35,7 @@ export function Dock(props: {
           {props.message && <span className="msg"> · {props.message}</span>}
         </div>
         <div className="level" title="Input level; the tick is the speech threshold">
-          <div className="fill" style={{ width: `${level * 100}%` }} />
+          <div className={"fill" + (level > 0.93 ? " clip" : "")} style={{ width: `${level * 100}%` }} />
           <div className="tick" style={{ left: `${thr * 100}%` }} />
         </div>
         <div className="meters">
@@ -51,7 +51,7 @@ export function Dock(props: {
         <div className="chips">
           {tags.map(t => (
             <span key={t.tag} className="chip pop">
-              {TAG_EMOJI[t.tag] ?? "•"} {t.tag}
+              {t.tag}
             </span>
           ))}
           {sw.map((w, i) => (
@@ -63,11 +63,11 @@ export function Dock(props: {
         </div>
       </div>
       <div className="dock-buttons">
-        <button onClick={props.onTap} disabled={!props.micOn} title="Space: start now / end take now">
-          {live.phase === "recording" ? "End take" : "Start take"} <kbd>Space</kbd>
+        <button className="quiet" onClick={props.onTap} disabled={!props.micOn} title="Space: start now / end take now">
+          {live.phase === "recording" ? "End take" : "Start take"}
         </button>
-        <button onClick={props.onDiscard} disabled={live.phase !== "recording"} title="Backspace: throw this take away">
-          Redo <kbd>⌫</kbd>
+        <button className="quiet" onClick={props.onDiscard} disabled={live.phase !== "recording"} title="Backspace: throw this take away">
+          Redo
         </button>
       </div>
     </div>

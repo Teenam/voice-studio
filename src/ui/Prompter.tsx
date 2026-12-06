@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react"
 import { lineTokens } from "../lib/script"
 import type { ScriptLine, Take } from "../lib/types"
 import { chosenTake } from "../lib/export"
+import { Icon } from "./Icon"
 
 export function Prompter(props: {
   lines: ScriptLine[]
@@ -34,7 +35,7 @@ export function Prompter(props: {
               <span className="num">{i + 1}</span>
               {mine.length > 0 && (
                 <span className={"badge " + (stale ? "warn" : chosen?.incomplete ? "dim" : "ok")} title={stale ? "Text changed since this take" : ""}>
-                  {stale ? "⟳" : chosen?.kept ? "★" : "✓"}
+                  <Icon name={stale ? "refresh" : chosen?.kept ? "star" : "check"} size={11} fill={!stale && !!chosen?.kept} />
                   {mine.length}
                 </span>
               )}

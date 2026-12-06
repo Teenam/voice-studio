@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react"
 import { db } from "../lib/storage"
-import { TAG_EMOJI } from "../lib/sound-tagger"
 import type { ScriptLine, ScriptVersion, Take } from "../lib/types"
 import { Producer, type ChatMsg, type Fix } from "../lib/producer"
 import { chosenTake } from "../lib/export"
+import { Icon } from "./Icon"
 
 export type Tab = "takes" | "producer" | "line" | "versions"
 
@@ -33,8 +33,8 @@ export function Panel(props: {
             {t === "takes" ? "Takes" : t === "producer" ? "Producer" : t === "line" ? "Edit line" : "Versions"}
           </button>
         ))}
-        <button className="close" onClick={props.onClose}>
-          ✕
+        <button className="close icon-btn" onClick={props.onClose} aria-label="Close">
+          <Icon name="x" />
         </button>
       </div>
       {props.line && props.tab !== "versions" && (
@@ -93,7 +93,7 @@ function TakeRow(props: { take: Take; line: ScriptLine; chosen: boolean; onTakeC
       <div className="chips">
         {t.sounds.map((s, i) => (
           <span key={i} className="chip" title={`${s.start.toFixed(1)}–${s.end.toFixed(1)} s · ${Math.round(s.score * 100)}%`}>
-            {TAG_EMOJI[s.label] ?? "•"} {s.label} {s.start.toFixed(1)}s
+            {s.label} <span className="chip-time">{s.start.toFixed(1)}s</span>
           </span>
         ))}
         {t.soundWords.map((w, i) => (
@@ -104,7 +104,7 @@ function TakeRow(props: { take: Take; line: ScriptLine; chosen: boolean; onTakeC
         <span className="muted small">words: {t.wordSource === "none" ? "—" : `${t.words.length} (${t.wordSource})`}</span>
       </div>
       <div className="row">
-        <button onClick={() => props.onTakeChange({ ...t, kept: !t.kept })}>{t.kept ? "★ Kept" : "☆ Keep"}</button>
+        <button onClick={() => props.onTakeChange({ ...t, kept: !t.kept })}><Icon name="star" size={14} fill={t.kept} /> {t.kept ? "Kept" : "Keep"}</button>
         <button className="danger" onClick={() => confirm(`Delete take ${t.n}? This can't be undone.`) && props.onTakeDelete(t)}>
           Delete
         </button>
