@@ -241,3 +241,6 @@ details { margin: 4px 0 8px; }
 details summary { cursor: pointer; list-style: none; }
 details summary::-webkit-details-marker { display: none; }
 details summary:hover { color: var(--text); }
+.sync-error { color: #d98a84; }
+ol.steps { margin: 6px 0 10px; padding-left: 20px; line-height: 1.6; }
+.sheet a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }

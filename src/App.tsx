@@ -8,6 +8,7 @@ import { deriveVersion, newLineId, parseScript, toMarkdown } from "./lib/script"
 import { findSoundWords } from "./lib/sound-words"
 import { buildExport, canWriteFolders, shareZip, writeToFolder } from "./lib/export"
 import { encodeWav } from "./lib/wav"
+import { GitHubSync, type SyncStatus } from "./lib/github-sync"
 import { Producer, type Fix } from "./lib/producer"
 import { finishSignIn } from "./lib/openrouter-auth"
 import { defaultSettings, type Project, type ScriptVersion, type Settings as S, type Take } from "./lib/types"
@@ -17,6 +18,14 @@ import { Dock } from "./ui/Dock"
 import { Panel, type Tab } from "./ui/Panel"
 import { Checklist, Settings } from "./ui/Settings"
 import { Icon } from "./ui/Icon"
+
+/** Speech models still to fetch on first start, as a "low–high" MB range, or "" if none. */
+function modelDownloadMb(s: S) {
+  const live = s.engine === "local" ? [60, 155] : [0, 0] // Moonshine; WebGPU build is the larger
+  const words = s.wordTimes ? 77 : 0 // Whisper base.en
+  if (!live[1] && !words) return ""
+  return `${4 + live[0] + words}–${4 + live[1] + words}` // + 4 MB YAMNet sound tags
+}
 
 const idleLive: LiveState = { phase: "idle", db: -90, floor: -60, pitchHz: null, energy: 0, lively: 0, wpm: null, elapsed: 0, liveText: "", tokenIndex: -1, progress: 0, tags: [] }
 
@@ -41,6 +50,7 @@ export default function App() {
   const [tagStatus, setTagStatus] = useState("not loaded")
   const [persisted, setPersisted] = useState(false)
   const [toast, setToast] = useState("")
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>({ phase: "off", pending: 0, message: "" })
 
   const version = useMemo(() => versions.find(v => v.id === project?.currentVersionId) ?? null, [versions, project])
 
@@ -55,6 +65,9 @@ export default function App() {
     eng.current = { audio, tagger, local, browser, rec }
   }
   const E = eng.current
+  const sync = useRef<GitHubSync | null>(null)
+  if (!sync.current) sync.current = new GitHubSync(db)
+  const S = sync.current
 
   // Latest state for engine callbacks.
   const st = useRef({ settings, project, version, takes, current })
@@ -80,6 +93,9 @@ export default function App() {
       setPersisted(await requestPersistence())
       setLoaded(true)
     })()
+    S.onStatus = setSyncStatus
+    const online = () => S.schedule(500)
+    window.addEventListener("online", online)
     E.local.onStatus = setModelStatus
     E.rec.onState = setLive
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -90,13 +106,23 @@ export default function App() {
     if (loaded) db.saveSettings(settings)
   }, [settings, loaded, E])
 
+  // Upload to GitHub: on start, when the repo or token changes, and whenever takes change.
+  useEffect(() => {
+    if (!loaded) return
+    S.configure(settings.githubRepo && settings.githubToken ? { repo: settings.githubRepo, token: settings.githubToken } : null)
+    S.schedule(500)
+  }, [settings.githubRepo, settings.githubToken, loaded, S])
+  useEffect(() => {
+    if (loaded) S.schedule()
+  }, [takes, version, loaded, S])
+
   useEffect(() => {
     if (version) E.rec.setLine(version.lines[current]?.text ?? "")
   }, [version, current, E])
 
-  const flash = (m: string) => {
+  const flash = (m: string, ms = 4000) => {
     setToast(m)
-    setTimeout(() => setToast(t => (t === m ? "" : t)), 4000)
+    setTimeout(() => setToast(t => (t === m ? "" : t)), ms)
   }
 
   async function openProject(p: Project) {
@@ -206,6 +232,11 @@ export default function App() {
       }
       E.tagger.load()?.then(() => setTagStatus(E.tagger.status))
       setTagStatus(E.tagger.status)
+      if (!settings.modelNoticeSeen) {
+        const mb = modelDownloadMb(settings)
+        if (mb) flash(`First start downloads the speech models once, about ${mb} MB. On a phone, use Wi-Fi.`, 9000)
+        setSettings(s => ({ ...s, modelNoticeSeen: true }))
+      }
       if (settings.engine === "local") E.local.load("live")
       if (settings.wordTimes) E.local.load("words")
       E.rec.attach()
@@ -347,6 +378,12 @@ export default function App() {
         </select>
         <span className="muted small">
           {version.label} · {doneCount}/{version.lines.length} lines read
+          {syncStatus.phase !== "off" && (
+            <span className={syncStatus.phase === "error" ? "sync-error" : undefined} title={syncStatus.message}>
+              {" · "}
+              {syncStatus.phase === "idle" ? "on GitHub" : syncStatus.phase === "uploading" ? `uploading ${syncStatus.pending}` : syncStatus.phase === "offline" ? `${syncStatus.pending} waiting for internet` : "upload failed"}
+            </span>
+          )}
         </span>
         <div className="grow" />
         <select
@@ -456,6 +493,8 @@ export default function App() {
           tagStatus={tagStatus}
           inputInfo={E.audio.info ? `${E.audio.info.label} · ${E.audio.info.sampleRate} Hz · browser processing ${E.audio.info.processingOff ? "off" : "partly on"}` : ""}
           persisted={persisted}
+          syncStatus={syncStatus}
+          onTestSync={cfg => S.test(cfg)}
           onTestFile={f => {
             setShowSettings(false)
             stopMic().then(() => startMic(f))

@@ -3,7 +3,8 @@
 
 The app already stores word times from Whisper base in the browser. This re-times every
 take with a stronger engine and rewrites timeline.json in place. The browser's version is
-kept as timeline.browser.json.
+kept as timeline.browser.json. For takes the app uploaded to GitHub (a vo/ with a takes/
+folder), timeline.json belongs to the app, so the result goes to timeline.aligned.json.
 
 Engine, first one found:
   1. transcribe.cpp (the engine inside the Handy app) with Handy's Parakeet model, which
@@ -71,7 +72,7 @@ def parakeet_words(wavs: list[Path], model: Path, cli: Path) -> dict[str, list[d
                     if not m:
                         break
                     words.append({"w": m.group(3), "start": float(m.group(1)), "end": float(m.group(2))})
-            out[wav.name] = words
+            out[str(wav)] = words
     return out
 
 
@@ -108,8 +109,12 @@ def main() -> None:
 
     tl_path = a.vo / "timeline.json"
     tl = json.loads(tl_path.read_text())
+    # Takes uploaded from the app (a takes/ folder): the app keeps rewriting timeline.json,
+    # so the aligned copy goes beside it instead of over it.
+    synced = (a.vo / "takes").is_dir()
+    out_path = a.vo / "timeline.aligned.json" if synced else tl_path
     backup = a.vo / "timeline.browser.json"
-    if not backup.exists():
+    if not synced and not backup.exists():
         backup.write_text(json.dumps(tl, indent=2))
 
     wavs = [a.vo / t["file"] for t in tl["takes"]]
@@ -127,11 +132,11 @@ def main() -> None:
         if not model.exists():
             sys.exit(f"Model not found: {model}. Download a ggml model or pass --model.")
         print(f"engine: whisper.cpp + {model.name}")
-        by_file = {w.name: whisper_words(w, model, wcli) for w in wavs}
+        by_file = {str(w): whisper_words(w, model, wcli) for w in wavs}
         source = "whisper-cpp"
 
     for take in tl["takes"]:
-        w = by_file.get(take["file"], [])
+        w = by_file.get(str(a.vo / take["file"]), [])
         if not w:
             print(f"  line {take['lineIndex'] + 1}: no words, kept the browser's")
             continue
@@ -140,8 +145,8 @@ def main() -> None:
         take["transcript"] = " ".join(x["w"] for x in w)
         take["soundWords"] = [x for x in w if norm(x["w"]) in SOUND_WORDS]
         print(f"  line {take['lineIndex'] + 1}: {len(w)} words")
-    tl_path.write_text(json.dumps(tl, indent=2))
-    print(f"Updated {tl_path}")
+    out_path.write_text(json.dumps(tl, indent=2))
+    print(f"Wrote {out_path}")
 
 
 if __name__ == "__main__":
