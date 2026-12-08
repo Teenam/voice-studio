@@ -29,3 +29,7 @@ dist
 timeline.json
 test-audio/
 scripts-private/
+
+# Python
+__pycache__/
+*.pyc
