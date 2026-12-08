@@ -87,7 +87,12 @@ export interface Settings {
   fontSize: number
   deviceId: string
   checklistSeen: boolean
-  /** Private repo ("owner/name") that takes upload to as they are recorded. Empty: off. */
+  /** Signed in with Google once on this device: takes go to Drive, and the app renews the token when it opens. */
+  googleConnected: boolean
+  /** Short-lived Drive access token (about an hour) and when it ends (ms). Kept on this device. */
+  googleToken: string
+  googleTokenExpires: number
+  /** Private repo ("owner/name") that takes upload to, used when Google isn't connected. Empty: off. */
   githubRepo: string
   /** Fine-grained token with Contents read/write on githubRepo only. Kept on this device. */
   githubToken: string
@@ -107,6 +112,9 @@ export const defaultSettings: Settings = {
   fontSize: 34,
   deviceId: "",
   checklistSeen: false,
+  googleConnected: false,
+  googleToken: "",
+  googleTokenExpires: 0,
   githubRepo: "",
   githubToken: "",
   modelNoticeSeen: false,

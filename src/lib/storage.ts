@@ -8,6 +8,7 @@ import {
 } from "./types"
 
 const store = createStore("voice-studio", "kv")
+const SYNC_TARGETS = ["drive", "github"]
 
 export const uid = (prefix: string) =>
   prefix + Date.now().toString(36).slice(-4) + Math.random().toString(36).slice(2, 7)
@@ -29,7 +30,7 @@ export const db = {
   async deleteProject(id: string) {
     for (const v of await db.versions(id)) await del("version:" + v.id, store)
     for (const t of await db.takes(id)) await db.deleteTake(t.id)
-    await del("syncTimeline:" + id, store)
+    for (const t of SYNC_TARGETS) await del(`syncTimeline:${t}:${id}`, store)
     await del("project:" + id, store)
   },
 
@@ -48,19 +49,20 @@ export const db = {
   async deleteTake(id: string) {
     await del("take:" + id, store)
     await del("wav:" + id, store)
-    await del("synced:" + id, store)
+    for (const t of SYNC_TARGETS) await del(`synced:${t}:${id}`, store)
   },
   wav: (takeId: string) => get<Blob>("wav:" + takeId, store),
   saveWav: (takeId: string, b: Blob) => set("wav:" + takeId, b, store),
 
-  // GitHub upload bookkeeping (see github-sync.ts).
-  async syncedTakeIds() {
+  // Sending bookkeeping, per target ("drive", "github"); see sync.ts.
+  async syncedTakeIds(target: string) {
+    const prefix = `synced:${target}:`
     const all = (await keys(store)) as string[]
-    return new Set(all.filter(k => typeof k === "string" && k.startsWith("synced:")).map(k => k.slice(7)))
+    return new Set(all.filter(k => typeof k === "string" && k.startsWith(prefix)).map(k => k.slice(prefix.length)))
   },
-  markTakeSynced: (takeId: string) => set("synced:" + takeId, 1, store),
-  timelineState: (projectId: string) => get<{ body: string; sha: string }>("syncTimeline:" + projectId, store),
-  saveTimelineState: (projectId: string, s: { body: string; sha: string }) => set("syncTimeline:" + projectId, s, store),
+  markTakeSynced: (target: string, takeId: string) => set(`synced:${target}:${takeId}`, 1, store),
+  timelineState: (target: string, projectId: string) => get<string>(`syncTimeline:${target}:${projectId}`, store),
+  saveTimelineState: (target: string, projectId: string, compare: string) => set(`syncTimeline:${target}:${projectId}`, compare, store),
 
   exportDir: () => get<FileSystemDirectoryHandle>("exportDir", store),
   saveExportDir: (h: FileSystemDirectoryHandle) => set("exportDir", h, store),
