@@ -57,7 +57,13 @@ input, select, textarea {
   background: var(--bg); border: 1px solid var(--line-strong); border-radius: var(--r-sm);
   padding: 8px 10px; width: 100%;
 }
-select { padding-right: 8px; }
+/* Own chevron, inset from the right edge by the same 10 px the text is inset from the left.
+   The native arrow sits closer to its edge than the text does to its own, which looks lopsided. */
+select {
+  appearance: none; -webkit-appearance: none; padding-right: 32px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239b9893' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 10l5 5 5-5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 10px center; background-size: 14px;
+}
 input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color: var(--muted); }
 input[type="range"] { padding: 0; border: none; background: none; }
 textarea { resize: vertical; line-height: 1.45; }
@@ -261,7 +267,6 @@ code { background: var(--raised); padding: 1px 5px; border-radius: 4px; font-siz
   .top .primary { margin: 0 2px; }
   .picker.input-pick { flex: 0 1 auto; min-width: 72px; }
   .status-version { display: none; }
-  .seg button { padding: 6px 8px; }
   .picker.project { flex: 0 1 auto; max-width: none; }
   .picker.input-pick { max-width: 42vw; padding-left: 8px; }
   .status { margin-left: auto; padding-right: 4px; flex: none; max-width: 45%; }
@@ -290,7 +295,7 @@ ol.steps { margin: 6px 0 10px; padding-left: 20px; line-height: 1.6; }
 .sheet.settings { padding: 16px 18px 20px; }
 .seg { display: flex; gap: 2px; margin: 14px 0 4px; overflow-x: auto; scrollbar-width: none; }
 .seg::-webkit-scrollbar { display: none; }
-.seg button { background: none; color: var(--muted); padding: 6px 10px; flex: none; }
+.seg button { background: none; color: var(--muted); padding: 6px 4px; flex: 1 0 auto; justify-content: center; }
 .seg button:hover:not(:disabled) { color: var(--text); background: var(--raised); }
 .seg button.active { color: var(--text); background: var(--raised); font-weight: 600; }
 .group-title { margin: 18px 0 6px 2px; font-size: 13px; font-weight: 600; color: var(--muted); }
@@ -313,3 +318,40 @@ ol.steps { margin: 6px 0 10px; padding-left: 20px; line-height: 1.6; }
 .group label.file:hover { background: var(--hover); }
 .danger-zone button.danger { white-space: normal; text-align: left; background: rgba(224, 87, 79, 0.1); }
 .danger-zone button.danger:hover:not(:disabled) { background: rgba(224, 87, 79, 0.18); }
+
+/* Sliders: a thin track filled up to the thumb, a round thumb, no outline. */
+input[type="range"] {
+  -webkit-appearance: none; appearance: none; width: 100%; height: 22px; margin: 6px 0 0;
+  background: transparent; border: none; padding: 0; cursor: pointer;
+}
+input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--line-strong); border: none; }
+input[type="range"]::-moz-range-track { height: 4px; border-radius: 2px; background: var(--line-strong); border: none; }
+input[type="range"]::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--muted); }
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 18px; height: 18px; margin-top: -7px; border-radius: 50%;
+  background: var(--text); border: none; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+input[type="range"]::-moz-range-thumb { width: 18px; height: 18px; border-radius: 50%; background: var(--text); border: none; }
+input[type="range"]:focus-visible { outline: none; }
+input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--line-strong); }
+
+/* Switches for on/off settings (iOS style). Checkmarks stay only for picking items from a list. */
+label.toggle { display: flex; align-items: center; justify-content: space-between; gap: 16px; cursor: pointer; }
+.toggle-text { flex: 1; min-width: 0; }
+input[role="switch"] {
+  -webkit-appearance: none; appearance: none; flex: none; position: relative; margin: 0; padding: 0;
+  width: 42px; height: 26px; border-radius: 999px; border: none; background: var(--hover); cursor: pointer;
+  transition: background 150ms var(--ease);
+}
+input[role="switch"]::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%;
+  background: var(--muted); transition: transform 150ms var(--ease), background 150ms var(--ease);
+}
+input[role="switch"]:checked { background: var(--text); }
+input[role="switch"]:checked::after { transform: translateX(16px); background: var(--bg); }
+
+/* A setting with its control on the right, iOS-row style. */
+.setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.setting-row .picker { margin-right: -8px; color: var(--muted); }
+.sheet-head .close { margin-right: -6px; }
+.setting-row .picker:hover { background: var(--surface); }

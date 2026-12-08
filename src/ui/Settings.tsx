@@ -1,4 +1,6 @@
 import { useState } from "react"
+import { Icon } from "./Icon"
+import { Picker } from "./Picker"
 import { Producer } from "../lib/producer"
 import { startSignIn } from "../lib/openrouter-auth"
 import type { Settings as S } from "../lib/types"
@@ -29,7 +31,9 @@ export function Settings(props: {
       <div className="sheet settings" onClick={e => e.stopPropagation()}>
         <div className="sheet-head">
           <h2>Settings</h2>
-          <button onClick={props.onClose}>Done</button>
+          <button className="icon-btn close" onClick={props.onClose} title="Close" aria-label="Close settings">
+            <Icon name="x" size={18} />
+          </button>
         </div>
         <div className="seg" role="tablist">
           {TABS.map(([id, name]) => (
@@ -43,33 +47,28 @@ export function Settings(props: {
           <>
             <div className="group-title">Following your voice</div>
             <div className="group">
-              <label>
-                Speech engine
-                <select value={s.engine} onChange={e => set("engine", e.target.value as S["engine"])}>
-                  <option value="local">On this device</option>
-                  <option value="browser">Browser's own</option>
-                  <option value="off">Off</option>
-                </select>
+              <div>
+                <div className="setting-row">
+                  <span>Speech engine</span>
+                  <Picker title="Speech engine" label={ENGINE_NAME[s.engine]} value={s.engine} onChange={v => set("engine", v as S["engine"])}>
+                    {(Object.keys(ENGINE_NAME) as S["engine"][]).map(k => (
+                      <option key={k} value={k}>
+                        {ENGINE_NAME[k]}
+                      </option>
+                    ))}
+                  </Picker>
+                </div>
                 <span className="hint">
                   {ENGINE_HINT[s.engine]}
                   {s.engine === "local" && ` Live model: ${props.modelStatus.live}.`}
                 </span>
-              </label>
-              <label className="check">
-                <input type="checkbox" checked={s.wordTimes} onChange={e => set("wordTimes", e.target.checked)} />
-                <span>
-                  Word times after each take
-                  <span className="hint">Whisper base on this device, about 80 MB once. Status: {props.modelStatus.words}.</span>
-                </span>
-              </label>
+              </div>
+              <Toggle checked={s.wordTimes} onChange={v => set("wordTimes", v)} label="Word times after each take" hint={`Whisper base on this device, about 80 MB once. Status: ${props.modelStatus.words}.`} />
             </div>
 
             <div className="group-title">Takes</div>
             <div className="group">
-              <label className="check">
-                <input type="checkbox" checked={s.autoAdvance} onChange={e => set("autoAdvance", e.target.checked)} />
-                <span>Move to the next line when a take ends</span>
-              </label>
+              <Toggle checked={s.autoAdvance} onChange={v => set("autoAdvance", v)} label="Move to the next line when a take ends" />
               <label>
                 <span className="field-head">
                   Silence that ends a take <span className="value">{s.silenceSec.toFixed(1)} s</span>
@@ -279,6 +278,7 @@ const TABS: [SettingsTab, string][] = [
   ["mic", "Mic"],
   ["script", "Script"],
 ]
+const ENGINE_NAME: Record<S["engine"], string> = { local: "On this device", browser: "Browser's own", off: "Off" }
 const ENGINE_HINT: Record<S["engine"], string> = {
   local: "Moonshine, about 60–150 MB once. Works offline.",
   browser: "Sends audio to Apple or Google, and opens its own mic.",
@@ -302,5 +302,18 @@ export function Checklist() {
         <li>Things the mic can't hear (a sneer, a smirk): write them as <code>[sneer]</code> in the line.</li>
       </ul>
     </div>
+  )
+}
+
+/** An on/off setting: label on the left, an iOS-style switch on the right. */
+function Toggle(props: { checked: boolean; onChange: (v: boolean) => void; label: string; hint?: string }) {
+  return (
+    <label className="toggle">
+      <span className="toggle-text">
+        {props.label}
+        {props.hint && <span className="hint">{props.hint}</span>}
+      </span>
+      <input type="checkbox" role="switch" checked={props.checked} onChange={e => props.onChange(e.target.checked)} />
+    </label>
   )
 }
