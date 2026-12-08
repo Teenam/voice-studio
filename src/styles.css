@@ -235,3 +235,9 @@ code { background: var(--raised); padding: 1px 5px; border-radius: 4px; font-siz
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
+
+/* "Paste a key instead": a quiet disclosure under the sign-in button. */
+details { margin: 4px 0 8px; }
+details summary { cursor: pointer; list-style: none; }
+details summary::-webkit-details-marker { display: none; }
+details summary:hover { color: var(--text); }

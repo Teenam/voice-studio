@@ -139,7 +139,7 @@ function ProducerChat(props: {
     chats.set(props.line.id, x)
     setItems(x)
   }
-  if (!props.producer) return <p className="muted">Add your OpenRouter key in Settings to use the producer.</p>
+  if (!props.producer) return <p className="muted">Sign in with OpenRouter in Settings to use the producer.</p>
 
   const send = async (q: string) => {
     if (!q.trim()) return

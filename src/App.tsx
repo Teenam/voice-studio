@@ -9,6 +9,7 @@ import { findSoundWords } from "./lib/sound-words"
 import { buildExport, canWriteFolders, shareZip, writeToFolder } from "./lib/export"
 import { encodeWav } from "./lib/wav"
 import { Producer, type Fix } from "./lib/producer"
+import { finishSignIn } from "./lib/openrouter-auth"
 import { defaultSettings, type Project, type ScriptVersion, type Settings as S, type Take } from "./lib/types"
 import { Import } from "./ui/Import"
 import { Prompter } from "./ui/Prompter"
@@ -61,7 +62,17 @@ export default function App() {
 
   useEffect(() => {
     ;(async () => {
-      const s = await db.settings()
+      let s = await db.settings()
+      try {
+        const key = await finishSignIn()
+        if (key) {
+          s = { ...s, openrouterKey: key }
+          await db.saveSettings(s)
+          setTimeout(() => flash("Signed in with OpenRouter. This browser has its own key, capped at $5."), 0)
+        }
+      } catch (e) {
+        setTimeout(() => flash("OpenRouter sign-in failed: " + String((e as Error).message)), 0)
+      }
       setSettings(s)
       const ps = (await db.projects()).sort((a, b) => b.createdAt - a.createdAt)
       setProjects(ps)

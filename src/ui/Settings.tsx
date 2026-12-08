@@ -1,5 +1,6 @@
 import { useState } from "react"
 import { Producer } from "../lib/producer"
+import { startSignIn } from "../lib/openrouter-auth"
 import type { Settings as S } from "../lib/types"
 import type { ModelStatus } from "../lib/stt"
 
@@ -27,10 +28,27 @@ export function Settings(props: {
         </div>
 
         <h3>Producer (OpenRouter)</h3>
-        <label>
-          API key <span className="muted small">— kept in this browser only, never in the repo</span>
-          <input type="password" value={s.openrouterKey} onChange={e => set("openrouterKey", e.target.value.trim())} placeholder="sk-or-…" autoComplete="off" />
-        </label>
+        {s.openrouterKey ? (
+          <div className="row">
+            <span className="small">Key in this browser ends …{s.openrouterKey.slice(-4)}</span>
+            <button onClick={() => confirm("Remove the key from this browser? It stays on your OpenRouter account until you delete it there.") && set("openrouterKey", "")}>
+              Remove from this browser
+            </button>
+            <a className="small" href="https://openrouter.ai/settings/keys" target="_blank" rel="noreferrer">Manage keys</a>
+          </div>
+        ) : (
+          <div className="row">
+            <button className="primary" onClick={() => startSignIn(5)}>Sign in with OpenRouter</button>
+            <span className="muted small">Makes a key for this browser only, capped at $5. You can change the cap on the next page.</span>
+          </div>
+        )}
+        <details>
+          <summary className="small muted">Paste a key instead</summary>
+          <label>
+            API key <span className="muted small">— kept in this browser only, never in the repo</span>
+            <input type="password" value={s.openrouterKey} onChange={e => set("openrouterKey", e.target.value.trim())} placeholder="sk-or-…" autoComplete="off" />
+          </label>
+        </details>
         <label>
           Model
           <input value={s.model} onChange={e => set("model", e.target.value.trim())} />
