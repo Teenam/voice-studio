@@ -47,7 +47,8 @@ export interface MeterSample {
   pitchHz: number | null
 }
 
-export type WordSource = "none" | "live" | "whisper-browser" | "whisper-cpp"
+/** "parakeet" and "whisper-cpp" are written by scripts/align.py on the Mac. */
+export type WordSource = "none" | "live" | "whisper-browser" | "whisper-cpp" | "parakeet"
 
 export interface Take {
   id: string

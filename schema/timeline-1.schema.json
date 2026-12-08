@@ -1,0 +1,131 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://teenam.github.io/voice-studio/schema/timeline-1.schema.json",
+  "title": "voice-studio/timeline@1",
+  "description": "timeline.json written by Voice Studio's export and rewritten by scripts/align.py. Times are seconds from the start of each take's own WAV; offsetSec places the take inside full.wav.",
+  "type": "object",
+  "required": ["schema", "episode", "project", "exportedAt", "sampleRate", "timesAre", "full", "script", "missingLines", "takes"],
+  "properties": {
+    "schema": { "const": "voice-studio/timeline@1" },
+    "episode": { "type": "string" },
+    "project": { "type": "string" },
+    "exportedAt": { "type": "string" },
+    "sampleRate": { "type": "integer", "minimum": 8000 },
+    "timesAre": { "type": "string" },
+    "full": {
+      "type": "object",
+      "required": ["file", "gapSec", "durationSec"],
+      "properties": {
+        "file": { "const": "full.wav" },
+        "gapSec": { "type": "number", "minimum": 0 },
+        "durationSec": { "type": "number", "minimum": 0 }
+      }
+    },
+    "script": {
+      "type": "object",
+      "required": ["versionId", "parentId", "label", "lines"],
+      "properties": {
+        "versionId": { "type": "string" },
+        "parentId": { "type": ["string", "null"] },
+        "label": { "type": "string" },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "index", "text", "spoken", "tags", "note"],
+            "properties": {
+              "id": { "type": "string" },
+              "index": { "type": "integer", "minimum": 0 },
+              "text": { "type": "string" },
+              "spoken": { "type": "string" },
+              "tags": { "type": "array", "items": { "type": "string" } },
+              "note": { "type": ["string", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "missingLines": { "type": "array", "items": { "type": "string" } },
+    "takes": { "type": "array", "items": { "$ref": "#/definitions/take" } }
+  },
+  "definitions": {
+    "word": {
+      "type": "object",
+      "required": ["w", "start", "end"],
+      "properties": {
+        "w": { "type": "string" },
+        "start": { "type": "number", "minimum": 0 },
+        "end": { "type": "number", "minimum": 0 }
+      }
+    },
+    "soundWord": {
+      "description": "start/end are null when the sound word was found in the transcript text but has no word time.",
+      "type": "object",
+      "required": ["w", "start", "end"],
+      "properties": {
+        "w": { "type": "string" },
+        "start": { "type": ["number", "null"] },
+        "end": { "type": ["number", "null"] }
+      }
+    },
+    "take": {
+      "type": "object",
+      "required": ["lineId", "lineIndex", "takeId", "take", "file", "versionId", "lineTextRead", "stale", "incomplete", "kept", "offsetSec", "durationSec", "sampleRate", "transcript", "wordSource", "words", "soundWords", "sounds", "meter", "meterSummary"],
+      "properties": {
+        "lineId": { "type": "string" },
+        "lineIndex": { "type": "integer", "minimum": 0 },
+        "takeId": { "type": "string" },
+        "take": { "type": "integer", "minimum": 1 },
+        "file": { "type": "string", "pattern": "\\.wav$" },
+        "versionId": { "type": "string" },
+        "lineTextRead": { "type": "string" },
+        "stale": { "type": "boolean" },
+        "incomplete": { "type": "boolean" },
+        "kept": { "type": "boolean" },
+        "offsetSec": { "type": "number", "minimum": 0 },
+        "durationSec": { "type": "number", "minimum": 0 },
+        "sampleRate": { "type": "integer", "minimum": 8000 },
+        "transcript": { "type": "string" },
+        "wordSource": { "enum": ["none", "live", "whisper-browser", "whisper-cpp", "parakeet"] },
+        "words": { "type": "array", "items": { "$ref": "#/definitions/word" } },
+        "soundWords": { "type": "array", "items": { "$ref": "#/definitions/soundWord" } },
+        "sounds": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["label", "start", "end", "score"],
+            "properties": {
+              "label": { "type": "string" },
+              "start": { "type": "number", "minimum": 0 },
+              "end": { "type": "number", "minimum": 0 },
+              "score": { "type": "number", "minimum": 0, "maximum": 1 }
+            }
+          }
+        },
+        "meter": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["t", "db", "pitchHz"],
+            "properties": {
+              "t": { "type": "number", "minimum": 0 },
+              "db": { "type": "number" },
+              "pitchHz": { "type": ["number", "null"] }
+            }
+          }
+        },
+        "meterSummary": {
+          "type": "object",
+          "required": ["meanDb", "peakDb", "pitchMeanHz", "pitchRangeSemitones", "wpm"],
+          "properties": {
+            "meanDb": { "type": ["number", "null"] },
+            "peakDb": { "type": ["number", "null"] },
+            "pitchMeanHz": { "type": ["number", "null"] },
+            "pitchRangeSemitones": { "type": ["number", "null"] },
+            "wpm": { "type": ["number", "null"] }
+          }
+        }
+      }
+    }
+  }
+}

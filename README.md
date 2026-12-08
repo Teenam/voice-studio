@@ -51,6 +51,12 @@ instructions are at the top of the script.
 
     npm install
     npm run dev
+    npm test
+
+Tests (Vitest, `src/**/*.test.ts`) cover the word matcher, digits read as words, take cutting
+on synthetic silence-and-voice input, and `timeline.json` against
+[`schema/timeline-1.schema.json`](schema/timeline-1.schema.json). The Pages workflow runs them
+before building, so a failing test blocks the deploy; pull requests run them too.
 
 Based on [jlecomte/voice-activated-teleprompter](https://github.com/jlecomte/voice-activated-teleprompter)
 (MIT); its Levenshtein word matcher (`src/lib/speech-matcher.ts`) does the voice following.
