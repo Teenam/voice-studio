@@ -31,9 +31,20 @@ export function Dock(props: {
         <div className="phase">
           <span className={"dot " + live.phase} />
           {props.micOn ? PHASE_TEXT[live.phase] : "Mic off"}
-          {live.phase === "recording" && <span className="muted"> · {live.elapsed.toFixed(1)} s</span>}
-          {props.message && <span className="msg"> · {props.message}</span>}
+          {live.phase === "recording" && <span className="muted">{live.elapsed.toFixed(1)} s</span>}
+          <span className="grow" />
+          <span className="stat">
+            <b>{live.pitchHz ? Math.round(live.pitchHz) : "–"}</b> Hz
+          </span>
+          <span className="stat">
+            <b>{live.wpm ?? "–"}</b> wpm
+          </span>
         </div>
+        {props.message && (
+          <div className="dock-msg" title={props.message}>
+            {props.message}
+          </div>
+        )}
         <div className="level" title="Input level; the tick is the speech threshold">
           <div className={"fill" + (level > 0.93 ? " clip" : "")} style={{ width: `${level * 100}%` }} />
           <div className="tick" style={{ left: `${thr * 100}%` }} />
@@ -41,26 +52,26 @@ export function Dock(props: {
         <div className="meters">
           <Meter label="calm" label2="heated" v={live.energy} />
           <Meter label="flat" label2="lively" v={live.lively} />
-          <div className="stat">
-            <b>{live.pitchHz ? Math.round(live.pitchHz) : "–"}</b> Hz
-          </div>
-          <div className="stat">
-            <b>{live.wpm ?? "–"}</b> wpm
-          </div>
         </div>
-        <div className="chips">
-          {tags.map(t => (
-            <span key={t.tag} className="chip pop">
-              {t.tag}
-            </span>
-          ))}
-          {sw.map((w, i) => (
-            <span key={w + i} className="chip word">
-              “{w}”
-            </span>
-          ))}
-          {live.liveText && <span className="heard">{live.liveText}</span>}
-        </div>
+        {props.micOn && (
+          <div className="chips">
+            {tags.map(t => (
+              <span key={t.tag} className="chip pop">
+                {t.tag}
+              </span>
+            ))}
+            {sw.map((w, i) => (
+              <span key={w + i} className="chip word">
+                “{w}”
+              </span>
+            ))}
+            {live.liveText && (
+              <span className="heard" title={live.liveText}>
+                {tail(live.liveText, 160)}
+              </span>
+            )}
+          </div>
+        )}
       </div>
       <div className="dock-buttons">
         <button className="quiet" onClick={props.onTap} disabled={!props.micOn} title="Space: start now / end take now">
@@ -90,4 +101,11 @@ function dedupe(tags: LiveState["tags"]) {
   const m = new Map<string, { tag: string; score: number }>()
   for (const t of tags) if (!m.has(t.tag) || m.get(t.tag)!.score < t.score) m.set(t.tag, t)
   return [...m.values()]
+}
+
+/** While reading, the newest words matter most, so long heard text keeps its end. */
+function tail(text: string, max: number) {
+  if (text.length <= max) return text
+  const cut = text.slice(-max)
+  return "…" + cut.slice(cut.indexOf(" ") + 1)
 }

@@ -18,6 +18,7 @@ import { Dock } from "./ui/Dock"
 import { Panel, type Tab } from "./ui/Panel"
 import { Checklist, Settings } from "./ui/Settings"
 import { Icon } from "./ui/Icon"
+import { Picker } from "./ui/Picker"
 
 /** Speech models still to fetch on first start, as a "low–high" MB range, or "" if none. */
 function modelDownloadMb(s: S) {
@@ -358,83 +359,98 @@ export default function App() {
   const doneCount = version.lines.filter(l => takes.some(t => t.lineId === l.id && t.lineText === l.text && !t.incomplete)).length
   const isApple = /iPhone|iPad/.test(navigator.userAgent)
   const standalone = window.matchMedia?.("(display-mode: standalone)").matches
+  const syncText =
+    syncStatus.phase === "idle" ? "on GitHub" : syncStatus.phase === "uploading" ? `uploading ${syncStatus.pending}` : syncStatus.phase === "offline" ? `${syncStatus.pending} waiting for internet` : "upload failed"
+  const statusText = `${version.label} · ${doneCount} of ${version.lines.length} lines read` + (syncStatus.phase !== "off" ? ` · ${syncText}${syncStatus.message ? ` (${syncStatus.message})` : ""}` : "")
+  const micLabel = inputs.find(d => d.deviceId === settings.deviceId)?.label || (settings.deviceId ? "Mic " + settings.deviceId.slice(0, 4) : "Default mic")
 
   return (
     <div className={"app studio " + (selLine ? "with-panel" : "")}>
       <header className="top">
-        <select
-          className="project"
-          value={project.id}
-          onChange={e => {
-            const p = projects.find(x => x.id === e.target.value)
-            if (p) openProject(p)
-          }}
-        >
-          {projects.map(p => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-        <span className="muted small">
-          {version.label} · {doneCount}/{version.lines.length} lines read
-          {syncStatus.phase !== "off" && (
-            <span className={syncStatus.phase === "error" ? "sync-error" : undefined} title={syncStatus.message}>
-              {" · "}
-              {syncStatus.phase === "idle" ? "on GitHub" : syncStatus.phase === "uploading" ? `uploading ${syncStatus.pending}` : syncStatus.phase === "offline" ? `${syncStatus.pending} waiting for internet` : "upload failed"}
-            </span>
-          )}
-        </span>
-        <div className="grow" />
-        <select
-          className="input-pick"
-          value={settings.deviceId}
-          title="Microphone"
-          onChange={async e => {
-            setSettings({ ...settings, deviceId: e.target.value })
-            if (micOn) {
-              await stopMic()
-              setTimeout(() => startMic(), 100)
-            }
-          }}
-        >
-          <option value="">Default mic</option>
-          {inputs.map(d => (
-            <option key={d.deviceId} value={d.deviceId}>
-              {d.label || "Mic " + d.deviceId.slice(0, 4)}
-            </option>
-          ))}
-        </select>
-        <button className="quiet" onClick={() => setShowNotes(!showNotes)} title="Show the On screen column">
-          {showNotes ? "Hide notes" : "Notes"}
-        </button>
-        <button
-          className="quiet"
-          onClick={() => {
-            setSelected(selected ?? current)
-            setTab("versions")
-          }}
-        >
-          Versions
-        </button>
-        <button className="primary" onClick={() => doExport()} title={canWriteFolders() ? "Writes into <episode folder>/vo/" : "Makes a zip"}>
-          Export
-        </button>
-        {canWriteFolders() && (
-          <button className="icon-btn" onClick={() => doExport(true)} title="Export to a different episode folder" aria-label="Export to a different folder">
-            <Icon name="folder" />
+        <div className="top-id">
+          <Picker
+            className="project"
+            title="Script"
+            label={project.name}
+            value={project.id}
+            onChange={id => {
+              const p = projects.find(x => x.id === id)
+              if (p) openProject(p)
+            }}
+          >
+            {projects.map(p => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </Picker>
+          <span className="status" title={statusText}>
+            <span className="status-version">{version.label} · </span>
+            {doneCount}/{version.lines.length}
+            <span className="status-version"> read</span>
+            {syncStatus.phase !== "off" && <span className={syncStatus.phase === "error" ? "sync-error" : undefined}>{" · " + syncText}</span>}
+          </span>
+        </div>
+        <div className="top-tools">
+          <Picker
+            className="input-pick"
+            title="Microphone"
+            label={micLabel}
+            value={settings.deviceId}
+            onChange={async id => {
+              setSettings({ ...settings, deviceId: id })
+              if (micOn) {
+                await stopMic()
+                setTimeout(() => startMic(), 100)
+              }
+            }}
+          >
+            <option value="">Default mic</option>
+            {inputs.map(d => (
+              <option key={d.deviceId} value={d.deviceId}>
+                {d.label || "Mic " + d.deviceId.slice(0, 4)}
+              </option>
+            ))}
+          </Picker>
+          <button className="quiet" onClick={() => setShowNotes(!showNotes)} title="Show the On screen column">
+            {showNotes ? "Hide notes" : "Notes"}
           </button>
-        )}
-        <button className="icon-btn" onClick={downloadScript} title="Download this version as script.md" aria-label="Download script.md">
-          <Icon name="download" />
-        </button>
-        <button className="icon-btn" onClick={() => setShowSettings(true)} title="Settings" aria-label="Settings">
-          <Icon name="settings" />
-        </button>
+          <button
+            className="quiet"
+            onClick={() => {
+              setSelected(selected ?? current)
+              setTab("versions")
+            }}
+          >
+            Versions
+          </button>
+          <div className="grow" />
+          <button className="primary" onClick={() => doExport()} title={canWriteFolders() ? "Writes into <episode folder>/vo/" : "Makes a zip"}>
+            Export
+          </button>
+          {canWriteFolders() && (
+            <button className="icon-btn" onClick={() => doExport(true)} title="Export to a different episode folder" aria-label="Export to a different folder">
+              <Icon name="folder" />
+            </button>
+          )}
+        </div>
+        <div className="top-end">
+          <button className="icon-btn" onClick={downloadScript} title="Download this version as script.md" aria-label="Download script.md">
+            <Icon name="download" />
+          </button>
+          <button className="icon-btn" onClick={() => setShowSettings(true)} title="Settings" aria-label="Settings">
+            <Icon name="settings" />
+          </button>
+        </div>
       </header>
 
-      {isApple && !standalone && !persisted && (
-        <div className="banner">Add to Home Screen (Share → Add to Home Screen) so Safari doesn't clear your takes after a week away.</div>
+      {isApple && !standalone && !persisted && !settings.homeTipDismissed && (
+        <div className="banner">
+          <span>Add to Home Screen (Share → Add to Home Screen) so Safari doesn't clear your takes after a week away.</span>
+          <button className="icon-btn" onClick={() => setSettings(s => ({ ...s, homeTipDismissed: true }))} title="Close" aria-label="Close this tip">
+            <Icon name="x" />
+          </button>
+        </div>
       )}
 
       <main className="main">
