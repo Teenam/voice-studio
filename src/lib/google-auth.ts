@@ -3,8 +3,9 @@
 // iPhone's Home Screen app, and no server. Scope drive.file: the app sees only files it made.
 // Tokens last about an hour; the app renews by redirect when it opens, or when you tap Reconnect.
 
-/** OAuth client id (Web application) from Google Cloud. Public by design. Empty: Google sign-in hidden. */
-export const GOOGLE_CLIENT_ID: string = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) ?? ""
+/** OAuth client id (Web application), Google Cloud project voice-studio-517119. Public by design. */
+export const GOOGLE_CLIENT_ID: string =
+  (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) ?? "579632389443-jv9vcb1kfkphg7cm4am345lqtamk5330.apps.googleusercontent.com"
 
 const STATE = "g-oauth-state"
 export const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file"
