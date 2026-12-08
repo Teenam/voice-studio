@@ -3,6 +3,7 @@ import { Producer } from "../lib/producer"
 import { startSignIn } from "../lib/openrouter-auth"
 import type { Settings as S } from "../lib/types"
 import type { ModelStatus } from "../lib/stt"
+import type { SyncConfig, SyncStatus } from "../lib/github-sync"
 
 export function Settings(props: {
   settings: S
@@ -15,10 +16,13 @@ export function Settings(props: {
   onTestFile: (f: File) => void
   onNewScript: () => void
   onDeleteProject: () => void
+  syncStatus: SyncStatus
+  onTestSync: (cfg: SyncConfig) => Promise<string>
 }) {
   const s = props.settings
   const set = <K extends keyof S>(k: K, v: S[K]) => props.onChange({ ...s, [k]: v })
   const [test, setTest] = useState("")
+  const [syncTest, setSyncTest] = useState("")
   return (
     <div className="modal" onClick={props.onClose}>
       <div className="sheet" onClick={e => e.stopPropagation()}>
@@ -73,6 +77,46 @@ export function Settings(props: {
           Channel brief <span className="muted small">— paste your style guide; the producer reads it every time</span>
           <textarea rows={5} value={s.producerBrief} onChange={e => set("producerBrief", e.target.value)} />
         </label>
+
+        <h3>Send takes to GitHub</h3>
+        <div className="muted small">
+          Each take uploads to a private repo as soon as it's saved, and <code>timeline.json</code> stays current there. On the Mac, Claude reads
+          {" "}<code>&lt;episode&gt;/vo/</code> from that repo: no Export, no download, no drag. Takes recorded while offline wait and upload later.
+        </div>
+        <ol className="small steps">
+          <li>
+            Make a <b>private</b> repo, e.g. <code>voice-takes</code>: <a href="https://github.com/new?name=voice-takes&visibility=private" target="_blank" rel="noreferrer">new repo</a>.
+          </li>
+          <li>
+            Make a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">fine-grained token</a>: only that repo,
+            {" "}<b>Contents: Read and write</b>, nothing else.
+          </li>
+          <li>Paste both here and press Test.</li>
+        </ol>
+        <label>
+          Repo
+          <input value={s.githubRepo} onChange={e => set("githubRepo", e.target.value.trim())} placeholder="you/voice-takes" autoCapitalize="off" autoCorrect="off" spellCheck={false} />
+        </label>
+        <label>
+          Token <span className="muted small">— kept in this browser only, never in the repo</span>
+          <input type="password" value={s.githubToken} onChange={e => set("githubToken", e.target.value.trim())} placeholder="github_pat_…" autoComplete="off" />
+        </label>
+        <div className="row">
+          <button
+            disabled={!s.githubRepo || !s.githubToken}
+            onClick={async () => {
+              setSyncTest("Testing…")
+              try {
+                setSyncTest(await props.onTestSync({ repo: s.githubRepo, token: s.githubToken }))
+              } catch (e) {
+                setSyncTest(String((e as Error).message))
+              }
+            }}
+          >
+            Test
+          </button>
+          <span className="small">{syncTest || (props.syncStatus.phase !== "off" ? props.syncStatus.message : "")}</span>
+        </div>
 
         <h3>Following your voice</h3>
         <label>

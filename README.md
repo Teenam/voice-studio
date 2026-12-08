@@ -40,6 +40,25 @@ versions), `versionId`, `stale` (line text changed since the take), `words[{w,st
 `meterSummary`. `script.lines[]` carries `text`, `spoken` (without `[tags]`), `tags` and the
 `note` (the script's "On screen" column).
 
+## Takes straight to GitHub (no Export)
+
+Settings → Send takes to GitHub: give it a **private** repo and a fine-grained token with
+Contents read/write on that repo only. Each take then uploads as soon as it's saved, and
+`<episode>/vo/timeline.json` is rewritten whenever a take is kept, redone or re-timed. Takes
+recorded offline upload when the phone is back online. The header shows "on GitHub",
+"uploading N" or "N waiting for internet".
+
+    <episode>/vo/takes/<lineId>-take<n>-<takeId>.wav   one per take, never rewritten
+    <episode>/vo/timeline.json                        "file" points into takes/
+
+`full.wav` isn't uploaded. After `git pull` in the takes repo, on the Mac:
+
+    python3 scripts/full_wav.py <takes repo>/<episode>/vo
+    python3 scripts/align.py    <takes repo>/<episode>/vo   # writes timeline.aligned.json
+
+The token lives in the browser like the OpenRouter key. Don't commit `full.wav` or
+`timeline.aligned.json` back to that repo; the app owns `timeline.json` there.
+
 ## Better word times on a Mac
 
 `python3 scripts/align.py <episode>/vo` re-times every take and rewrites `timeline.json`.

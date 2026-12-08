@@ -87,6 +87,12 @@ export interface Settings {
   fontSize: number
   deviceId: string
   checklistSeen: boolean
+  /** Private repo ("owner/name") that takes upload to as they are recorded. Empty: off. */
+  githubRepo: string
+  /** Fine-grained token with Contents read/write on githubRepo only. Kept on this device. */
+  githubToken: string
+  /** The one-time "speech models are a big download" note was shown. */
+  modelNoticeSeen: boolean
 }
 
 export const defaultSettings: Settings = {
@@ -101,4 +107,7 @@ export const defaultSettings: Settings = {
   fontSize: 34,
   deviceId: "",
   checklistSeen: false,
+  githubRepo: "",
+  githubToken: "",
+  modelNoticeSeen: false,
 }

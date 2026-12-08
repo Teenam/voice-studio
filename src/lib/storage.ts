@@ -29,6 +29,7 @@ export const db = {
   async deleteProject(id: string) {
     for (const v of await db.versions(id)) await del("version:" + v.id, store)
     for (const t of await db.takes(id)) await db.deleteTake(t.id)
+    await del("syncTimeline:" + id, store)
     await del("project:" + id, store)
   },
 
@@ -47,9 +48,19 @@ export const db = {
   async deleteTake(id: string) {
     await del("take:" + id, store)
     await del("wav:" + id, store)
+    await del("synced:" + id, store)
   },
   wav: (takeId: string) => get<Blob>("wav:" + takeId, store),
   saveWav: (takeId: string, b: Blob) => set("wav:" + takeId, b, store),
+
+  // GitHub upload bookkeeping (see github-sync.ts).
+  async syncedTakeIds() {
+    const all = (await keys(store)) as string[]
+    return new Set(all.filter(k => typeof k === "string" && k.startsWith("synced:")).map(k => k.slice(7)))
+  },
+  markTakeSynced: (takeId: string) => set("synced:" + takeId, 1, store),
+  timelineState: (projectId: string) => get<{ body: string; sha: string }>("syncTimeline:" + projectId, store),
+  saveTimelineState: (projectId: string, s: { body: string; sha: string }) => set("syncTimeline:" + projectId, s, store),
 
   exportDir: () => get<FileSystemDirectoryHandle>("exportDir", store),
   saveExportDir: (h: FileSystemDirectoryHandle) => set("exportDir", h, store),
