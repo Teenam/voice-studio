@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { computeSpeechRecognitionTokenIndex } from "./speech-matcher"
+import { computeSpeechRecognitionTokenIndex, matchLiveTokenIndex } from "./speech-matcher"
 import { digitsToWords } from "./numbers"
 import { tokenize } from "./word-tokenizer"
 
@@ -38,6 +38,29 @@ describe("word matcher", () => {
 
   it("searches forward from the last matched word", () => {
     expect(match("over the lazy", tokens, at("jumps"))).toBe(at("lazy"))
+  })
+})
+
+describe("sliding-window live matcher", () => {
+  it("advances monotonically across a sliding window", () => {
+    let idx = -1
+    idx = matchLiveTokenIndex("The quick brown", tokens, idx)
+    expect(idx).toBe(at("brown"))
+    // Next sliding window drops the start of the sentence.
+    idx = matchLiveTokenIndex("brown fox jumps over", tokens, idx)
+    expect(idx).toBe(at("over"))
+    // Stale or shorter output never moves the highlight backward.
+    expect(matchLiveTokenIndex("quick brown", tokens, idx)).toBe(at("over"))
+    idx = matchLiveTokenIndex("jumps over the lazy dog", tokens, idx)
+    expect(idx).toBe(at("dog"))
+  })
+
+  it("ignores unrelated text without advancing", () => {
+    expect(matchLiveTokenIndex("completely unrelated banana", tokens, -1)).toBe(-1)
+  })
+
+  it("picks the earliest occurrence of a repeated word", () => {
+    expect(matchLiveTokenIndex("The", tokens, -1)).toBe(at("The"))
   })
 })
 

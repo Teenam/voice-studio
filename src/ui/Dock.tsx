@@ -1,4 +1,5 @@
-import type { LiveState } from "../lib/recorder"
+import { memo, useEffect, useState } from "react"
+import type { LiveState, Recorder } from "../lib/recorder"
 import { Icon } from "./Icon"
 import { findSoundWordsInText } from "../lib/sound-words"
 
@@ -9,15 +10,36 @@ const PHASE_TEXT: Record<string, string> = {
   finishing: "Saving take…",
 }
 
-export function Dock(props: {
-  live: LiveState
+const idleLive: LiveState = {
+  phase: "idle",
+  db: -90,
+  floor: -60,
+  pitchHz: null,
+  energy: 0,
+  lively: 0,
+  wpm: null,
+  elapsed: 0,
+  liveText: "",
+  tokenIndex: -1,
+  progress: 0,
+  tags: [],
+}
+
+export const Dock = memo(function Dock(props: {
+  rec: Recorder
   micOn: boolean
   message: string
   onMic: () => void
   onTap: () => void
   onDiscard: () => void
 }) {
-  const { live } = props
+  const { rec, micOn } = props
+  const [live, setLive] = useState<LiveState>(idleLive)
+  useEffect(() => rec.subscribeState(setLive), [rec])
+  useEffect(() => {
+    if (!micOn) setLive(idleLive)
+  }, [micOn])
+
   const level = Math.max(0, Math.min(1, (live.db + 70) / 70))
   const thr = Math.max(0, Math.min(1, (Math.max(live.floor + 12, -52) + 70) / 70))
   const sw = findSoundWordsInText(live.liveText)
@@ -83,7 +105,7 @@ export function Dock(props: {
       </div>
     </div>
   )
-}
+})
 
 function Meter({ label, label2, v }: { label: string; label2: string; v: number }) {
   return (

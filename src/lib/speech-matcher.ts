@@ -65,3 +65,72 @@ export const computeSpeechRecognitionTokenIndex = (
 
   return lastRecognizedTokenIndex
 }
+
+/**
+ * Match a sliding-window transcript against the line from the previous matched token
+ * (with a small look-back) so highlighting moves forward monotonically even when the
+ * audio window no longer starts at word 0.
+ */
+export const matchLiveTokenIndex = (
+  recognized: string,
+  reference: TextElement[],
+  lastRecognizedTokenIndex: number,
+  lookBackTokens = 4,
+): number => {
+  const heard = tokenize(recognized)
+    .filter(e => e.type === "TOKEN")
+    .map(e => e.value.toLowerCase())
+  if (!heard.length) return lastRecognizedTokenIndex
+
+  const refTokens = reference.filter(e => e.type === "TOKEN")
+  if (!refTokens.length) return lastRecognizedTokenIndex
+
+  let prevPos = -1
+  if (lastRecognizedTokenIndex >= 0) {
+    for (let i = 0; i < refTokens.length; i++) {
+      if (refTokens[i].index <= lastRecognizedTokenIndex) prevPos = i
+      else break
+    }
+  }
+
+  const startPos = prevPos < 0 ? 0 : Math.max(0, prevPos - lookBackTokens)
+  const anchor = prevPos < 0 ? 0 : prevPos
+  const endPos = Math.min(refTokens.length, anchor + Math.max(4, heard.length * 2 + 4))
+  const refSlice = refTokens.slice(startPos, endPos)
+  if (!refSlice.length) return lastRecognizedTokenIndex
+
+  const m = heard.length
+  const n = refSlice.length
+  const prevRow = new Float64Array(n + 1)
+  const currRow = new Float64Array(n + 1)
+
+  for (let i = 1; i <= m; i++) {
+    currRow[0] = 0
+    const h = heard[i - 1]
+    for (let j = 1; j <= n; j++) {
+      const r = refSlice[j - 1].value.toLowerCase()
+      let sim = 1
+      if (h !== r) {
+        const d = levenshteinDistance(h, r)
+        sim = 1 - d / Math.max(h.length, r.length)
+      }
+      const sub = sim >= 0.6 ? 2 * sim : -1
+      const v = Math.max(0, prevRow[j - 1] + sub, prevRow[j] - 1, currRow[j - 1] - 1)
+      currRow[j] = v
+    }
+    prevRow.set(currRow)
+  }
+
+  let bestScore = 0
+  let bestJ = -1
+  for (let j = 1; j <= n; j++) {
+    if (prevRow[j] > bestScore) {
+      bestScore = prevRow[j]
+      bestJ = j
+    }
+  }
+
+  if (bestJ < 1 || bestScore < 1.2) return lastRecognizedTokenIndex
+  const matchedIndex = refSlice[bestJ - 1].index
+  return Math.max(lastRecognizedTokenIndex, matchedIndex)
+}

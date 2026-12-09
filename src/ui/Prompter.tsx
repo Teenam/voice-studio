@@ -1,10 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { lineTokens } from "../lib/script"
 import type { ScriptLine, Take } from "../lib/types"
 import { chosenTake } from "../lib/export"
 import { Icon } from "./Icon"
 
-export function Prompter(props: {
+type LineTakeInfo = { count: number; chosen: Take | undefined }
+
+export const Prompter = memo(function Prompter(props: {
   lines: ScriptLine[]
   takes: Take[]
   current: number
@@ -20,6 +22,28 @@ export function Prompter(props: {
   // Spacers sized so the first and last lines can reach the middle and no further: the script
   // never scrolls up and out of view, leaving an empty screen under the last line.
   const [pad, setPad] = useState({ top: 0, bottom: 0 })
+
+  const setRef = useCallback((i: number, el: HTMLDivElement | null) => {
+    refs.current[i] = el
+  }, [])
+
+  const takesByLine = useMemo(() => {
+    const grouped = new Map<string, Take[]>()
+    for (const t of props.takes) {
+      let arr = grouped.get(t.lineId)
+      if (!arr) {
+        arr = []
+        grouped.set(t.lineId, arr)
+      }
+      arr.push(t)
+    }
+    const map = new Map<string, LineTakeInfo>()
+    for (const [lineId, list] of grouped) {
+      map.set(lineId, { count: list.length, chosen: chosenTake(list, lineId) })
+    }
+    return map
+  }, [props.takes])
+
   useLayoutEffect(() => {
     const el = box.current
     if (!el) return
@@ -36,46 +60,88 @@ export function Prompter(props: {
     ro.observe(el)
     return () => ro.disconnect()
   }, [props.lines, props.fontSize, props.showNotes])
+
   useEffect(() => {
-    refs.current[props.current]?.scrollIntoView({ block: "center", behavior: "smooth" })
+    const container = box.current
+    const el = refs.current[props.current]
+    if (!container || !el) return
+    const cRect = container.getBoundingClientRect()
+    const eRect = el.getBoundingClientRect()
+    const top = container.scrollTop + (eRect.top - cRect.top) - (container.clientHeight - el.offsetHeight) / 2
+    container.scrollTo({ top: Math.max(0, top), behavior: "smooth" })
   }, [props.current])
 
   return (
     <div className="prompter" ref={box} style={{ fontSize: props.fontSize }}>
       <div className="spacer" style={{ height: pad.top }} />
       {props.lines.map((line, i) => {
-        const mine = props.takes.filter(t => t.lineId === line.id)
-        const chosen = chosenTake(props.takes, line.id)
-        const stale = chosen && chosen.lineText !== line.text
+        const info = takesByLine.get(line.id)
         const isCur = i === props.current
-        const cls = ["line", isCur ? "current" : i < props.current ? "past" : "future", props.selectedId === line.id ? "selected" : ""].join(" ")
+        const role = isCur ? "current" : i < props.current ? "past" : "future"
         return (
-          <div key={line.id} className={cls} ref={el => { refs.current[i] = el }} onClick={() => props.onSelect(i)}>
-            <div className="gutter">
-              <span className="num">{i + 1}</span>
-              {mine.length > 0 && (
-                <span className={"badge " + (stale ? "warn" : chosen?.incomplete ? "dim" : "ok")} title={stale ? "Text changed since this take" : ""}>
-                  <Icon name={stale ? "refresh" : chosen?.kept ? "star" : "check"} size={11} fill={!stale && !!chosen?.kept} />
-                  {mine.length}
-                </span>
-              )}
-            </div>
-            <div className="text">
-              {isCur ? <Tokens text={line.text} upto={props.tokenIndex} /> : <Tokens text={line.text} upto={-1} />}
-              {props.showNotes && line.note && <div className="note">{line.note}</div>}
-            </div>
-          </div>
+          <PrompterLine
+            key={line.id}
+            line={line}
+            index={i}
+            role={role}
+            selected={props.selectedId === line.id}
+            tokenIndex={isCur ? props.tokenIndex : -1}
+            takeCount={info?.count ?? 0}
+            chosen={info?.chosen}
+            showNotes={props.showNotes}
+            onSelect={props.onSelect}
+            setRef={setRef}
+          />
         )
       })}
       <div className="spacer" style={{ height: pad.bottom }} />
     </div>
   )
-}
+})
 
-function Tokens({ text, upto }: { text: string; upto: number }) {
+const PrompterLine = memo(function PrompterLine(props: {
+  line: ScriptLine
+  index: number
+  role: "current" | "past" | "future"
+  selected: boolean
+  tokenIndex: number
+  takeCount: number
+  chosen: Take | undefined
+  showNotes: boolean
+  onSelect: (i: number) => void
+  setRef: (i: number, el: HTMLDivElement | null) => void
+}) {
+  const { line, index, role, selected, tokenIndex, takeCount, chosen, showNotes, onSelect, setRef } = props
+  const stale = chosen && chosen.lineText !== line.text
+  const cls = ["line", role, selected ? "selected" : ""].join(" ")
+  return (
+    <div
+      className={cls}
+      ref={el => setRef(index, el)}
+      onClick={() => onSelect(index)}
+    >
+      <div className="gutter">
+        <span className="num">{index + 1}</span>
+        {takeCount > 0 && (
+          <span className={"badge " + (stale ? "warn" : chosen?.incomplete ? "dim" : "ok")} title={stale ? "Text changed since this take" : ""}>
+            <Icon name={stale ? "refresh" : chosen?.kept ? "star" : "check"} size={11} fill={!stale && !!chosen?.kept} />
+            {takeCount}
+          </span>
+        )}
+      </div>
+      <div className="text">
+        <Tokens text={line.text} upto={tokenIndex} />
+        {showNotes && line.note && <div className="note">{line.note}</div>}
+      </div>
+    </div>
+  )
+})
+
+const Tokens = memo(function Tokens({ text, upto }: { text: string; upto: number }) {
+  const tokens = useMemo(() => lineTokens(text), [text])
   return (
     <>
-      {lineTokens(text).map((t, i) => {
+      {tokens.map((t, i) => {
         if (t.type === "DELIMITER" && t.value.includes("["))
           return (
             <span key={i}>
@@ -98,4 +164,4 @@ function Tokens({ text, upto }: { text: string; upto: number }) {
       })}
     </>
   )
-}
+})
