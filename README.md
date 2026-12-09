@@ -40,24 +40,33 @@ versions), `versionId`, `stale` (line text changed since the take), `words[{w,st
 `meterSummary`. `script.lines[]` carries `text`, `spoken` (without `[tags]`), `tags` and the
 `note` (the script's "On screen" column).
 
-## Takes straight to GitHub (no Export)
+## Takes straight to Claude (no Export)
 
-Settings → Send takes to GitHub: give it a **private** repo and a fine-grained token with
-Contents read/write on that repo only. Each take then uploads as soon as it's saved, and
-`<episode>/vo/timeline.json` is rewritten whenever a take is kept, redone or re-timed. Takes
-recorded offline upload when the phone is back online. The header shows "on GitHub",
-"uploading N" or "N waiting for internet".
+Settings → Send takes to Claude → **Sign in with Google**. Each take then goes to
+`My Drive › Voice Studio › <episode> › vo` as soon as it's saved, and `timeline.json` there is
+rewritten whenever a take is kept, redone or re-timed. Takes recorded offline send when the phone
+is back online. The header shows "on Drive", "sending N" or "N waiting for internet".
 
     <episode>/vo/takes/<lineId>-take<n>-<takeId>.wav   one per take, never rewritten
     <episode>/vo/timeline.json                        "file" points into takes/
 
-`full.wav` isn't uploaded. After `git pull` in the takes repo, on the Mac:
+Sign-in uses scope `drive.file`: the app sees only the files it made. Google's tokens last an
+hour; the app renews by bouncing through Google when it opens, and shows "Reconnect Google" if one
+runs out mid-session (takes stay on the device until then). No server is involved.
 
-    python3 scripts/full_wav.py <takes repo>/<episode>/vo
-    python3 scripts/align.py    <takes repo>/<episode>/vo   # writes timeline.aligned.json
+Claude reads the folder through the Google Drive connector, or on the Mac through Google Drive for
+desktop. `full.wav` isn't sent; on the Mac:
 
-The token lives in the browser like the OpenRouter key. Don't commit `full.wav` or
-`timeline.aligned.json` back to that repo; the app owns `timeline.json` there.
+    python3 scripts/full_wav.py "<Drive>/Voice Studio/<episode>/vo"
+    python3 scripts/align.py    "<Drive>/Voice Studio/<episode>/vo"   # writes timeline.aligned.json
+
+A GitHub repo with a pasted fine-grained token still works instead (Settings → Use a GitHub repo
+instead), for anyone who wants the takes in git.
+
+**One-time setup for whoever deploys the app:** a Google Cloud OAuth client (Web application) with
+`https://teenam.github.io` and `http://localhost:5173` as JavaScript origins and
+`https://teenam.github.io/voice-studio/` and `http://localhost:5173/voice-studio/` as redirect URIs,
+the Drive API enabled, and the client id in `VITE_GOOGLE_CLIENT_ID` (or in `google-auth.ts`).
 
 ## Better word times on a Mac
 

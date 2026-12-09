@@ -355,3 +355,4 @@ input[role="switch"]:checked::after { transform: translateX(16px); background: v
 .setting-row .picker { margin-right: -8px; color: var(--muted); }
 .sheet-head .close { margin-right: -6px; }
 .setting-row .picker:hover { background: var(--surface); }
+button.link { background: none; border: none; padding: 0; color: inherit; text-decoration: underline; text-underline-offset: 2px; font: inherit; cursor: pointer; }

@@ -8,7 +8,9 @@ import { deriveVersion, newLineId, parseScript, toMarkdown } from "./lib/script"
 import { findSoundWords } from "./lib/sound-words"
 import { buildExport, canWriteFolders, shareZip, writeToFolder } from "./lib/export"
 import { encodeWav } from "./lib/wav"
-import { GitHubSync, type SyncStatus } from "./lib/github-sync"
+import { Sync, type SyncStatus } from "./lib/sync"
+import { DriveTarget, GitHubTarget } from "./lib/sync-targets"
+import { finishGoogleSignIn, GOOGLE_CLIENT_ID, liveToken, startGoogleSignIn } from "./lib/google-auth"
 import { Producer, type Fix } from "./lib/producer"
 import { finishSignIn } from "./lib/openrouter-auth"
 import { defaultSettings, type Project, type ScriptVersion, type Settings as S, type Take } from "./lib/types"
@@ -51,7 +53,7 @@ export default function App() {
   const [tagStatus, setTagStatus] = useState("not loaded")
   const [persisted, setPersisted] = useState(false)
   const [toast, setToast] = useState("")
-  const [syncStatus, setSyncStatus] = useState<SyncStatus>({ phase: "off", pending: 0, message: "" })
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>({ phase: "off", pending: 0, message: "", where: "" })
 
   const version = useMemo(() => versions.find(v => v.id === project?.currentVersionId) ?? null, [versions, project])
 
@@ -66,8 +68,8 @@ export default function App() {
     eng.current = { audio, tagger, local, browser, rec }
   }
   const E = eng.current
-  const sync = useRef<GitHubSync | null>(null)
-  if (!sync.current) sync.current = new GitHubSync(db)
+  const sync = useRef<Sync | null>(null)
+  if (!sync.current) sync.current = new Sync(db)
   const S = sync.current
 
   // Latest state for engine callbacks.
@@ -86,6 +88,23 @@ export default function App() {
         }
       } catch (e) {
         setTimeout(() => flash("OpenRouter sign-in failed: " + String((e as Error).message)), 0)
+      }
+      try {
+        const g = finishGoogleSignIn()
+        if (g) {
+          const first = !s.googleConnected
+          s = { ...s, googleConnected: true, googleToken: g.token, googleTokenExpires: g.expiresAt }
+          await db.saveSettings(s)
+          if (first) setTimeout(() => flash("Signed in with Google. Takes now go to My Drive › Voice Studio as you record.", 7000), 0)
+        }
+      } catch (e) {
+        setTimeout(() => flash(String((e as Error).message), 7000), 0)
+      }
+      // Google tokens last an hour. Renew on open, once per session, so takes keep sending.
+      if (s.googleConnected && GOOGLE_CLIENT_ID && !liveToken(s, 10 * 60_000) && navigator.onLine && !sessionStorage.getItem("g-auto")) {
+        sessionStorage.setItem("g-auto", "1")
+        startGoogleSignIn()
+        return
       }
       setSettings(s)
       const ps = (await db.projects()).sort((a, b) => b.createdAt - a.createdAt)
@@ -107,12 +126,18 @@ export default function App() {
     if (loaded) db.saveSettings(settings)
   }, [settings, loaded, E])
 
-  // Upload to GitHub: on start, when the repo or token changes, and whenever takes change.
+  // Where takes go: Drive once signed in with Google, else a GitHub repo if one is set up.
   useEffect(() => {
     if (!loaded) return
-    S.configure(settings.githubRepo && settings.githubToken ? { repo: settings.githubRepo, token: settings.githubToken } : null)
+    if (settings.googleConnected && GOOGLE_CLIENT_ID) S.setTarget(new DriveTarget(() => liveToken(st.current.settings)))
+    else if (settings.githubRepo && settings.githubToken) S.setTarget(new GitHubTarget({ repo: settings.githubRepo, token: settings.githubToken }))
+    else S.setTarget(null)
     S.schedule(500)
-  }, [settings.githubRepo, settings.githubToken, loaded, S])
+  }, [settings.googleConnected, settings.githubRepo, settings.githubToken, loaded, S])
+  // A renewed Google token: send what waited.
+  useEffect(() => {
+    if (loaded) S.schedule(500)
+  }, [settings.googleToken, loaded, S])
   useEffect(() => {
     if (loaded) S.schedule()
   }, [takes, version, loaded, S])
@@ -360,7 +385,15 @@ export default function App() {
   const isApple = /iPhone|iPad/.test(navigator.userAgent)
   const standalone = window.matchMedia?.("(display-mode: standalone)").matches
   const syncText =
-    syncStatus.phase === "idle" ? "on GitHub" : syncStatus.phase === "uploading" ? `uploading ${syncStatus.pending}` : syncStatus.phase === "offline" ? `${syncStatus.pending} waiting for internet` : "upload failed"
+    syncStatus.phase === "idle"
+      ? `on ${syncStatus.where}`
+      : syncStatus.phase === "uploading"
+        ? `sending ${syncStatus.pending}`
+        : syncStatus.phase === "offline"
+          ? `${syncStatus.pending} waiting for internet`
+          : syncStatus.phase === "signin"
+            ? `${syncStatus.pending} waiting`
+            : "sending failed"
   const statusText = `${version.label} · ${doneCount} of ${version.lines.length} lines read` + (syncStatus.phase !== "off" ? ` · ${syncText}${syncStatus.message ? ` (${syncStatus.message})` : ""}` : "")
   const micLabel = inputs.find(d => d.deviceId === settings.deviceId)?.label || (settings.deviceId ? "Mic " + settings.deviceId.slice(0, 4) : "Default mic")
 
@@ -388,7 +421,19 @@ export default function App() {
             <span className="status-version">{version.label} · </span>
             {doneCount}/{version.lines.length}
             <span className="status-version"> read</span>
-            {syncStatus.phase !== "off" && <span className={syncStatus.phase === "error" ? "sync-error" : undefined}>{" · " + syncText}</span>}
+            {syncStatus.phase !== "off" && (
+              <span className={syncStatus.phase === "error" || syncStatus.phase === "signin" ? "sync-error" : undefined} title={syncStatus.message}>
+                {" · " + syncText}
+              </span>
+            )}
+            {syncStatus.phase === "signin" && (
+              <>
+                {" · "}
+                <button className="link" onClick={() => (settings.googleConnected ? startGoogleSignIn() : setShowSettings(true))}>
+                  {settings.googleConnected ? "Reconnect Google" : "Check GitHub token"}
+                </button>
+              </>
+            )}
           </span>
         </div>
         <div className="top-tools">
@@ -510,7 +555,10 @@ export default function App() {
           inputInfo={E.audio.info ? `${E.audio.info.label} · ${E.audio.info.sampleRate} Hz · browser processing ${E.audio.info.processingOff ? "off" : "partly on"}` : ""}
           persisted={persisted}
           syncStatus={syncStatus}
-          onTestSync={cfg => S.test(cfg)}
+          onTestGitHub={cfg => new GitHubTarget(cfg).test()}
+          googleAvailable={!!GOOGLE_CLIENT_ID}
+          onGoogleSignIn={() => startGoogleSignIn()}
+          onGoogleSignOut={() => setSettings(x => ({ ...x, googleConnected: false, googleToken: "", googleTokenExpires: 0 }))}
           onTestFile={f => {
             setShowSettings(false)
             stopMic().then(() => startMic(f))

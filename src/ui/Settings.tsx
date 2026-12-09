@@ -5,7 +5,7 @@ import { Producer } from "../lib/producer"
 import { startSignIn } from "../lib/openrouter-auth"
 import type { Settings as S } from "../lib/types"
 import type { ModelStatus } from "../lib/stt"
-import type { SyncConfig, SyncStatus } from "../lib/github-sync"
+import type { SyncStatus } from "../lib/sync"
 
 export function Settings(props: {
   settings: S
@@ -19,7 +19,10 @@ export function Settings(props: {
   onNewScript: () => void
   onDeleteProject: () => void
   syncStatus: SyncStatus
-  onTestSync: (cfg: SyncConfig) => Promise<string>
+  onTestGitHub: (cfg: { repo: string; token: string }) => Promise<string>
+  googleAvailable: boolean
+  onGoogleSignIn: () => void
+  onGoogleSignOut: () => void
 }) {
   const s = props.settings
   const set = <K extends keyof S>(k: K, v: S[K]) => props.onChange({ ...s, [k]: v })
@@ -168,32 +171,55 @@ export function Settings(props: {
 
         {tab === "sync" && (
           <>
-            <div className="group-title">Send takes to GitHub</div>
+            {props.googleAvailable && (
+              <>
+                <div className="group-title">Send takes to Google Drive</div>
+                <div className="group">
+                  {s.googleConnected ? (
+                    <div className="row">
+                      <span className="small grow">
+                        Signed in with Google. Each take goes to <b>My Drive › Voice Studio › {"<episode>"} › vo</b> as soon as it's saved.
+                      </span>
+                      <button onClick={props.onGoogleSignOut}>Sign out</button>
+                    </div>
+                  ) : (
+                    <div>
+                      <button className="primary" onClick={props.onGoogleSignIn}>
+                        Sign in with Google
+                      </button>
+                      <span className="hint">Takes go to a Voice Studio folder in your Drive as you record. The app can only see files it made there.</span>
+                    </div>
+                  )}
+                  {props.syncStatus.phase !== "off" && props.syncStatus.message && <div className="small">{props.syncStatus.message}</div>}
+                </div>
+              </>
+            )}
+            <div className="group-title">{props.googleAvailable ? "Or a GitHub repo" : "Send takes to GitHub"}</div>
             <div className="group">
-              <div className="small muted" style={{ lineHeight: 1.5 }}>
-                Each take uploads to a private repo as soon as it's saved, and <code>timeline.json</code> stays current there. On the Mac, Claude reads{" "}
-                <code>&lt;episode&gt;/vo/</code> from that repo: no Export, no download, no drag. Takes recorded while offline wait and upload later.
-              </div>
-              <ol className="small steps">
-                <li>
-                  Make a <b>private</b> repo, e.g. <code>voice-takes</code>:{" "}
-                  <a href="https://github.com/new?name=voice-takes&visibility=private" target="_blank" rel="noreferrer">
-                    new repo
-                  </a>
-                  .
-                </li>
-                <li>
-                  Make a{" "}
-                  <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">
-                    fine-grained token
-                  </a>
-                  : only that repo, <b>Contents: Read and write</b>, nothing else.
-                </li>
-                <li>Paste both below and press Test.</li>
-              </ol>
-            </div>
-            <div className="group-title">Repo and token</div>
-            <div className="group">
+              <details open={!props.googleAvailable}>
+                <summary className="small muted">{props.googleAvailable ? "Use a GitHub repo instead" : "How it works"}</summary>
+                <div className="small muted" style={{ lineHeight: 1.5 }}>
+                  Each take uploads to a private repo as soon as it's saved, and <code>timeline.json</code> stays current there. On the Mac, Claude reads{" "}
+                  <code>&lt;episode&gt;/vo/</code> from that repo: no Export, no download, no drag. Takes recorded while offline wait and upload later.
+                </div>
+                <ol className="small steps">
+                  <li>
+                    Make a <b>private</b> repo, e.g. <code>voice-takes</code>:{" "}
+                    <a href="https://github.com/new?name=voice-takes&visibility=private" target="_blank" rel="noreferrer">
+                      new repo
+                    </a>
+                    .
+                  </li>
+                  <li>
+                    Make a{" "}
+                    <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">
+                      fine-grained token
+                    </a>
+                    : only that repo, <b>Contents: Read and write</b>, nothing else.
+                  </li>
+                  <li>Paste both below and press Test.{props.googleAvailable ? " Used only while Google isn't signed in." : ""}</li>
+                </ol>
+              </details>
               <label>
                 Repo
                 <input value={s.githubRepo} onChange={e => set("githubRepo", e.target.value.trim())} placeholder="you/voice-takes" autoCapitalize="off" autoCorrect="off" spellCheck={false} />
@@ -209,7 +235,7 @@ export function Settings(props: {
                   onClick={async () => {
                     setSyncTest("Testing…")
                     try {
-                      setSyncTest(await props.onTestSync({ repo: s.githubRepo, token: s.githubToken }))
+                      setSyncTest(await props.onTestGitHub({ repo: s.githubRepo, token: s.githubToken }))
                     } catch (e) {
                       setSyncTest(String((e as Error).message))
                     }
@@ -217,7 +243,7 @@ export function Settings(props: {
                 >
                   Test
                 </button>
-                <span className="small">{syncTest || (props.syncStatus.phase !== "off" ? props.syncStatus.message : "")}</span>
+                <span className="small">{syncTest || (!props.googleAvailable && props.syncStatus.phase !== "off" ? props.syncStatus.message : "")}</span>
               </div>
             </div>
           </>
@@ -260,7 +286,7 @@ export function Settings(props: {
                 <button className="danger" onClick={() => confirm("Delete this script, all its versions and all its takes from this device? This can't be undone.") && props.onDeleteProject()}>
                   Delete this script and its takes
                 </button>
-                <span className="hint">Removes every version and take from this device. Takes already on GitHub stay there.</span>
+                <span className="hint">Removes every version and take from this device. Takes already sent to Drive or GitHub stay there.</span>
               </div>
             </div>
           </>
