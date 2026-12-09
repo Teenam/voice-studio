@@ -234,6 +234,7 @@ export default function App() {
         try {
           await db.saveWav(take.id, encodeWav(ft.samples, ft.sampleRate))
           await db.saveTake(take)
+          S.schedule()
           if (settings.wordTimes) {
             E.local.load("words")
             const w = await E.local.words(ft.audio16k)
@@ -250,7 +251,7 @@ export default function App() {
         }
       })()
     },
-    [E],
+    [E, S],
   )
   useEffect(() => {
     E.rec.onTake = onTake

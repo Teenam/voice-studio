@@ -172,7 +172,7 @@ export class Recorder {
   }
 
   arm() {
-    if (this.phase === "recording" || this.phase === "finishing") return
+    if (!this.unsub || this.phase === "recording" || this.phase === "finishing") return
     this.phase = "armed"
     if (this._opts.engine === "browser") this.browser?.start()
     if (this.speechDuringFinish) {
@@ -444,7 +444,14 @@ export class Recorder {
       const maxFinal = 16000 * FINAL_WIN_SEC
       const finalAudio = audio16k.length > maxFinal ? audio16k.subarray(audio16k.length - maxFinal).slice() : audio16k
       const text = await this.local!.live(finalAudio, true)
-      if (this.phase !== "finishing" || this.takeGen !== gen) return
+      if (this.phase !== "finishing" || this.takeGen !== gen) {
+        // Mic turned off while the last transcription ran: the take was already complete, keep it.
+        if (voicedSec >= MIN_VOICED_SEC) {
+          const liveText = text ?? snapLiveText
+          this.onTake?.({ samples, sampleRate: sr, audio16k, meter, sounds, liveText, incomplete: false, voicedSec, durationSec: round(samples.length / sr, 3) })
+        }
+        return
+      }
       if (text !== null) {
         snapLiveText = text
         this.liveText = text
