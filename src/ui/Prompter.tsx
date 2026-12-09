@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { lineTokens } from "../lib/script"
 import type { ScriptLine, Take } from "../lib/types"
 import { chosenTake } from "../lib/export"
@@ -16,13 +16,33 @@ export function Prompter(props: {
   onSelect: (i: number) => void
 }) {
   const refs = useRef<(HTMLDivElement | null)[]>([])
+  const box = useRef<HTMLDivElement | null>(null)
+  // Spacers sized so the first and last lines can reach the middle and no further: the script
+  // never scrolls up and out of view, leaving an empty screen under the last line.
+  const [pad, setPad] = useState({ top: 0, bottom: 0 })
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el) return
+    const measure = () => {
+      const h = el.clientHeight
+      const first = refs.current[0]?.offsetHeight ?? 0
+      const last = refs.current[props.lines.length - 1]?.offsetHeight ?? 0
+      const top = Math.max(0, Math.round(h / 2 - first / 2))
+      const bottom = Math.max(0, Math.round(h / 2 - last / 2))
+      setPad(p => (p.top === top && p.bottom === bottom ? p : { top, bottom }))
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [props.lines, props.fontSize, props.showNotes])
   useEffect(() => {
     refs.current[props.current]?.scrollIntoView({ block: "center", behavior: "smooth" })
   }, [props.current])
 
   return (
-    <div className="prompter" style={{ fontSize: props.fontSize }}>
-      <div className="spacer" />
+    <div className="prompter" ref={box} style={{ fontSize: props.fontSize }}>
+      <div className="spacer" style={{ height: pad.top }} />
       {props.lines.map((line, i) => {
         const mine = props.takes.filter(t => t.lineId === line.id)
         const chosen = chosenTake(props.takes, line.id)
@@ -47,7 +67,7 @@ export function Prompter(props: {
           </div>
         )
       })}
-      <div className="spacer" />
+      <div className="spacer" style={{ height: pad.bottom }} />
     </div>
   )
 }

@@ -98,6 +98,8 @@ export interface Settings {
   githubToken: string
   /** The one-time "speech models are a big download" note was shown. */
   modelNoticeSeen: boolean
+  /** The yellow "Add to Home Screen" tip was closed. */
+  homeTipDismissed: boolean
 }
 
 export const defaultSettings: Settings = {
@@ -118,4 +120,5 @@ export const defaultSettings: Settings = {
   githubRepo: "",
   githubToken: "",
   modelNoticeSeen: false,
+  homeTipDismissed: false,
 }
