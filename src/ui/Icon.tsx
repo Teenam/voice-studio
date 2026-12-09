@@ -10,6 +10,7 @@ const PATHS: Record<string, string> = {
   check: "M5 12.5l4.5 4.5L19 7.5",
   refresh: "M20 11a8 8 0 0 0-14.3-4.9L4 8 M4 4v4h4 M4 13a8 8 0 0 0 14.3 4.9L20 16 M20 20v-4h-4",
   chevron: "M7 10l5 5 5-5",
+  back: "M15 5l-7 7 7 7",
   folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z",
 }
 

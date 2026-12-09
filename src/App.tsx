@@ -401,6 +401,9 @@ export default function App() {
     <div className={"app studio " + (selLine ? "with-panel" : "")}>
       <header className="top">
         <div className="top-id">
+          <a className="icon-btn" href="https://teenam.github.io/#voice-studio" title="All apps (teenam.github.io)" aria-label="Back to all apps">
+            <Icon name="back" />
+          </a>
           <Picker
             className="project"
             title="Script"

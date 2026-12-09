@@ -49,6 +49,13 @@ button.quiet:hover:not(:disabled) { background: var(--raised); color: var(--text
 button.quiet:disabled { color: var(--dim); }
 button.icon-btn { background: none; color: var(--muted); padding: 6px; }
 button.icon-btn:hover { background: var(--raised); color: var(--text); }
+/* A link that looks like an icon button (the way back to teenam.github.io). */
+a.icon-btn {
+  display: inline-flex; align-items: center; flex: none; padding: 6px; border-radius: var(--r);
+  color: var(--muted); text-decoration: none; transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+a.icon-btn:hover { background: var(--raised); color: var(--text); }
+a.icon-btn:focus-visible { outline: 2px solid var(--muted); outline-offset: 1px; }
 button.danger { background: none; color: #d98a84; }
 button.danger:hover:not(:disabled) { background: rgba(224, 87, 79, 0.12); }
 .icon { flex: none; display: block; }
@@ -92,6 +99,8 @@ code { background: var(--raised); padding: 1px 5px; border-radius: 4px; font-siz
 /* Import */
 .import { max-width: 680px; margin: 0 auto; padding: 48px 20px 24px; width: 100%; }
 .import h1 { margin: 0 0 8px; font-size: 26px; }
+/* "‹ teenam": back to the hub, above the title, chevron hanging into the gutter so the word lines up with the title. */
+.import > a.back { gap: 4px; padding: 6px 10px 6px 4px; margin: -36px 0 12px -6px; font-size: 15px; }
 .import > p { margin-top: 0; line-height: 1.5; }
 .import textarea { min-height: 220px; font-size: 13px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .preview { background: var(--surface); border-radius: var(--r-lg); padding: 14px 16px; margin: 14px 0; font-size: 14px; }
