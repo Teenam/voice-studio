@@ -100,6 +100,8 @@ export interface Settings {
   modelNoticeSeen: boolean
   /** The yellow "Add to Home Screen" tip was closed. */
   homeTipDismissed: boolean
+  /** One-time phone migration applied (defaults wordTimes off on phones). */
+  phoneWordTimesMigrated?: boolean
 }
 
 export const defaultSettings: Settings = {

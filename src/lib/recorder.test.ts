@@ -222,13 +222,49 @@ describe("live STT, finishing preroll, and incomplete gate", () => {
     expect(Math.max(...opening.map(Math.abs))).toBeLessThan(0.01)
   })
 
-  it("does not mark a take incomplete when the transcript is empty", async () => {
+  it("marks a take incomplete and does not advance on noise with an empty transcript", async () => {
     let listener: FrameListener | null = null
     const engine = { subscribe: (f: FrameListener) => ((listener = f), () => (listener = null)) } as unknown as AudioEngine
     const tagger = { ready: false } as unknown as SoundTagger
     const local = {
       status: { live: "ready (wasm)", words: "not loaded" },
       live: vi.fn(async () => ""),
+    } as unknown as LocalSTT
+
+    const lines = ["Your heart beats sixty to one hundred times a minute.", "Next line."]
+    let currentLine = 0
+    const rec = new Recorder(engine, tagger, local, null, { silenceSec: 1, soundThreshold: 0.25, engine: "local" })
+    const takes: FinishedTake[] = []
+    rec.onTake = t => {
+      takes.push(t)
+      if (!t.incomplete) {
+        currentLine++
+        rec.setLine(lines[currentLine])
+      }
+      rec.arm()
+    }
+    rec.attach()
+    rec.setLine(lines[0])
+    rec.arm()
+
+    for (const f of frames(render([silence(0.6), voice(1.2), silence(1.2)]))) listener!(f, SR)
+    await flush()
+
+    expect(takes).toHaveLength(1)
+    expect(takes[0].liveText).toBe("")
+    expect(takes[0].incomplete).toBe(true)
+    expect(takes[0].incompleteReason).toBe("unmatched")
+    expect(currentLine).toBe(0)
+    expect(rec.phase).toBe("armed")
+  })
+
+  it("marks a take incomplete when the engine is not ready yet", async () => {
+    let listener: FrameListener | null = null
+    const engine = { subscribe: (f: FrameListener) => ((listener = f), () => (listener = null)) } as unknown as AudioEngine
+    const tagger = { ready: false } as unknown as SoundTagger
+    const local = {
+      status: { live: "downloading 42%", words: "not loaded" },
+      live: vi.fn(async () => "Your heart beats sixty to one hundred times a minute."),
     } as unknown as LocalSTT
 
     const rec = new Recorder(engine, tagger, local, null, { silenceSec: 1, soundThreshold: 0.25, engine: "local" })
@@ -245,8 +281,109 @@ describe("live STT, finishing preroll, and incomplete gate", () => {
     await flush()
 
     expect(takes).toHaveLength(1)
-    expect(takes[0].liveText).toBe("")
+    expect(takes[0].incomplete).toBe(true)
+    expect(takes[0].incompleteReason).toBe("loading")
+    expect(local.live).not.toHaveBeenCalled()
+    expect(rec.phase).toBe("armed")
+  })
+
+  it("counts forceStop as complete even when the engine is not ready or transcript is empty", async () => {
+    let listener: FrameListener | null = null
+    const engine = { subscribe: (f: FrameListener) => ((listener = f), () => (listener = null)) } as unknown as AudioEngine
+    const tagger = { ready: false } as unknown as SoundTagger
+    const local = {
+      status: { live: "loading", words: "not loaded" },
+      live: vi.fn(async () => ""),
+    } as unknown as LocalSTT
+
+    const rec = new Recorder(engine, tagger, local, null, { silenceSec: 1, soundThreshold: 0.25, engine: "local" })
+    const takes: FinishedTake[] = []
+    rec.onTake = t => {
+      takes.push(t)
+      rec.arm()
+    }
+    rec.attach()
+    rec.setLine("Your heart beats sixty to one hundred times a minute.")
+    rec.arm()
+
+    for (const f of frames(render([silence(0.6), voice(1.0)]))) listener!(f, SR)
+    expect(rec.phase).toBe("recording")
+    rec.forceStop()
+    await flush()
+
+    expect(takes).toHaveLength(1)
     expect(takes[0].incomplete).toBe(false)
+    expect(rec.phase).toBe("armed")
+  })
+
+  it("completes a short line (<3 words) with at least 1 matched word, and rejects noise on it", async () => {
+    let listener: FrameListener | null = null
+    const engine = { subscribe: (f: FrameListener) => ((listener = f), () => (listener = null)) } as unknown as AudioEngine
+    const tagger = { ready: false } as unknown as SoundTagger
+    let reply = ""
+    const local = {
+      status: { live: "ready (wasm)", words: "not loaded" },
+      live: vi.fn(async () => reply),
+    } as unknown as LocalSTT
+
+    const rec = new Recorder(engine, tagger, local, null, { silenceSec: 1, soundThreshold: 0.25, engine: "local" })
+    const takes: FinishedTake[] = []
+    rec.onTake = t => {
+      takes.push(t)
+      rec.arm()
+    }
+    rec.attach()
+    rec.setLine("Wait really?")
+    rec.arm()
+
+    // First attempt: noise / empty transcript -> incomplete.
+    reply = ""
+    for (const f of frames(render([silence(0.6), voice(0.8), silence(1.2)]))) listener!(f, SR)
+    await flush()
+    expect(takes).toHaveLength(1)
+    expect(takes[0].incomplete).toBe(true)
+    expect(takes[0].incompleteReason).toBe("unmatched")
+
+    // Second attempt: 1 matched word on a 2-word line -> complete.
+    reply = "really"
+    for (const f of frames(render([silence(0.2), voice(0.8), silence(1.2)]))) listener!(f, SR)
+    await flush()
+    expect(takes).toHaveLength(2)
+    expect(takes[1].incomplete).toBe(false)
+  })
+
+  it("times out a hung final transcription so finishing never wedges", async () => {
+    vi.useFakeTimers()
+    try {
+      let listener: FrameListener | null = null
+      const engine = { subscribe: (f: FrameListener) => ((listener = f), () => (listener = null)) } as unknown as AudioEngine
+      const tagger = { ready: false } as unknown as SoundTagger
+      const local = {
+        status: { live: "ready (wasm)", words: "not loaded" },
+        live: vi.fn(() => new Promise<string | null>(() => {})),
+      } as unknown as LocalSTT
+
+      const rec = new Recorder(engine, tagger, local, null, { silenceSec: 1, soundThreshold: 0.25, engine: "local" })
+      const takes: FinishedTake[] = []
+      rec.onTake = t => {
+        takes.push(t)
+        rec.arm()
+      }
+      rec.attach()
+      rec.setLine("Your heart beats sixty to one hundred times a minute.")
+      rec.arm()
+
+      for (const f of frames(render([silence(0.6), voice(1.0), silence(1.2)]))) listener!(f, SR)
+      expect(rec.phase).toBe("finishing")
+      expect(takes).toHaveLength(0)
+
+      await vi.advanceTimersByTimeAsync(6100)
+      expect(takes).toHaveLength(1)
+      expect(takes[0].incomplete).toBe(true)
+      expect(rec.phase).toBe("armed")
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("marks a take incomplete when real transcript text clearly stops early", async () => {

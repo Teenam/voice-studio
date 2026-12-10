@@ -1,17 +1,19 @@
 // Speech-to-text on the device, in a worker. Two jobs:
-//  - "live": Moonshine base, re-run on the take-so-far every ~0.7 s to follow the reader.
+//  - "live": Moonshine (tiny on phones, base on desktop), re-run on the take-so-far to follow the reader.
 //  - "words": Whisper base.en (timestamped) after a take, for word start/end times.
 import { pipeline, env, type AutomaticSpeechRecognitionPipeline } from "@huggingface/transformers"
 
 env.allowLocalModels = false
 
 type Kind = "live" | "words"
-const MODELS: Record<Kind, string> = {
+const DEFAULT_MODELS: Record<Kind, string> = {
   live: "onnx-community/moonshine-base-ONNX",
   words: "onnx-community/whisper-base.en_timestamped",
 }
 
 const pipes: Partial<Record<Kind, Promise<AutomaticSpeechRecognitionPipeline>>> = {}
+let liveModel = DEFAULT_MODELS.live
+let liveForceWasm = false
 
 async function hasWebGPU() {
   try {
@@ -22,21 +24,49 @@ async function hasWebGPU() {
   }
 }
 
+function useNonAsyncifyWasm() {
+  const onnx = env.backends.onnx
+  const version = onnx?.versions?.web
+  if (version && onnx?.wasm) {
+    const prefix = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${version}/dist/`
+    onnx.wasm.wasmPaths = {
+      mjs: `${prefix}ort-wasm-simd-threaded.mjs`,
+      wasm: `${prefix}ort-wasm-simd-threaded.wasm`,
+    }
+  }
+}
+
 function load(kind: Kind) {
   if (!pipes[kind]) {
     pipes[kind] = (async () => {
-      const gpu = kind === "live" && (await hasWebGPU())
-      const device = gpu ? "webgpu" : "wasm"
-      const dtype = gpu ? { encoder_model: "fp32", decoder_model_merged: "q4" } : "q8"
-      const p = await pipeline("automatic-speech-recognition", MODELS[kind], {
-        device,
-        dtype: dtype as never,
-        progress_callback: (x: { status: string; file?: string; progress?: number; loaded?: number; total?: number }) => {
-          self.postMessage({ type: "progress", kind, status: x.status, file: x.file, progress: x.progress, loaded: x.loaded, total: x.total })
-        },
-      })
+      const model = kind === "live" ? liveModel : DEFAULT_MODELS.words
+      const progress_callback = (x: { status: string; file?: string; progress?: number; loaded?: number; total?: number }) => {
+        self.postMessage({ type: "progress", kind, status: x.status, file: x.file, progress: x.progress, loaded: x.loaded, total: x.total })
+      }
+      const create = async (device: "webgpu" | "wasm", dtype: unknown) => {
+        if (device === "wasm") useNonAsyncifyWasm()
+        return (await pipeline("automatic-speech-recognition", model, {
+          device,
+          dtype: dtype as never,
+          progress_callback,
+        })) as AutomaticSpeechRecognitionPipeline
+      }
+
+      const tryGpu = kind === "live" && !liveForceWasm && (await hasWebGPU())
+      let device: "webgpu" | "wasm" = tryGpu ? "webgpu" : "wasm"
+      let p: AutomaticSpeechRecognitionPipeline
+      if (tryGpu) {
+        try {
+          p = await create("webgpu", { encoder_model: "fp32", decoder_model_merged: "q4" })
+        } catch {
+          device = "wasm"
+          p = await create("wasm", "q8")
+        }
+      } else {
+        p = await create("wasm", "q8")
+      }
       self.postMessage({ type: "ready", kind, device })
-      return p as AutomaticSpeechRecognitionPipeline
+      return p
     })()
     pipes[kind]!.catch(err => {
       delete pipes[kind]
@@ -90,6 +120,10 @@ async function drainWords() {
 
 self.onmessage = (e: MessageEvent) => {
   const msg = e.data
+  if (msg.kind === "live") {
+    if (typeof msg.model === "string") liveModel = msg.model
+    if (typeof msg.forceWasm === "boolean") liveForceWasm = msg.forceWasm
+  }
   if (msg.type === "load") {
     load(msg.kind as Kind).catch(() => {})
     return
