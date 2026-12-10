@@ -243,7 +243,7 @@ export default function App() {
       if (ft.incomplete) {
         setMessage(
           ft.incompleteReason === "loading"
-            ? "Voice model still loading — tap to move on"
+            ? "Voice model still loading — tap the next line to move on"
             : ft.incompleteReason === "unmatched"
               ? `Didn't catch the words — read line ${current + 1} again`
               : `Line ${current + 1} stopped early (take ${n} kept) — read it again`,
