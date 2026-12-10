@@ -16,8 +16,8 @@ export const Prompter = memo(function Prompter(props: {
   recording: boolean
   fontSize: number
   showNotes: boolean
-  selectedId: string | null
   onSelect: (i: number) => void
+  onEdit: (i: number) => void
 }) {
   const refs = useRef<(HTMLDivElement | null)[]>([])
   const box = useRef<HTMLDivElement | null>(null)
@@ -75,15 +75,27 @@ export const Prompter = memo(function Prompter(props: {
     return () => ro.disconnect()
   }, [props.lines, props.fontSize, props.showNotes])
 
-  useEffect(() => {
+  const scrollToLine = useCallback((index: number) => {
     const container = box.current
-    const el = refs.current[props.current]
+    const el = refs.current[index]
     if (!container || !el) return
     const cRect = container.getBoundingClientRect()
     const eRect = el.getBoundingClientRect()
     const top = container.scrollTop + (eRect.top - cRect.top) - (container.clientHeight - el.offsetHeight) / 2
     container.scrollTo({ top: Math.max(0, top), behavior: "smooth" })
-  }, [props.current])
+  }, [])
+
+  useEffect(() => {
+    scrollToLine(props.current)
+  }, [props.current, scrollToLine])
+
+  const handleSelect = useCallback(
+    (i: number) => {
+      props.onSelect(i)
+      if (!props.recording) scrollToLine(i)
+    },
+    [props.onSelect, props.recording, scrollToLine],
+  )
 
   return (
     <div className="prompter" ref={box} style={{ fontSize: props.fontSize }}>
@@ -98,14 +110,14 @@ export const Prompter = memo(function Prompter(props: {
             line={line}
             index={i}
             role={role}
-            selected={props.selectedId === line.id}
             tokenIndex={isCur ? props.tokenIndex : -1}
             ghostTokenIndex={isCur && ghost?.lineId === line.id ? ghost.upto : -1}
             recording={isCur && props.recording}
             takeCount={info?.count ?? 0}
             chosen={info?.chosen}
             showNotes={props.showNotes}
-            onSelect={props.onSelect}
+            onSelect={handleSelect}
+            onEdit={props.onEdit}
             setRef={setRef}
           />
         )
@@ -119,7 +131,6 @@ const PrompterLine = memo(function PrompterLine(props: {
   line: ScriptLine
   index: number
   role: "current" | "past" | "future"
-  selected: boolean
   tokenIndex: number
   ghostTokenIndex: number
   recording: boolean
@@ -127,13 +138,14 @@ const PrompterLine = memo(function PrompterLine(props: {
   chosen: Take | undefined
   showNotes: boolean
   onSelect: (i: number) => void
+  onEdit: (i: number) => void
   setRef: (i: number, el: HTMLDivElement | null) => void
 }) {
-  const { line, index, role, selected, tokenIndex, ghostTokenIndex, recording, takeCount, chosen, showNotes, onSelect, setRef } = props
+  const { line, index, role, tokenIndex, ghostTokenIndex, recording, takeCount, chosen, showNotes, onSelect, onEdit, setRef } = props
   const stale = chosen && chosen.lineText !== line.text
   const displayCount = recording && takeCount > 0 ? takeCount + 1 : takeCount
   const badgeTone = stale ? "warn" : recording && takeCount > 0 ? "dim" : chosen?.incomplete ? "dim" : "ok"
-  const cls = ["line", role, selected ? "selected" : ""].join(" ")
+  const cls = ["line", role].join(" ")
   return (
     <div
       className={cls}
@@ -153,6 +165,18 @@ const PrompterLine = memo(function PrompterLine(props: {
         <Tokens text={line.text} upto={tokenIndex} ghostUpto={ghostTokenIndex} />
         {showNotes && line.note && <div className="note">{line.note}</div>}
       </div>
+      <button
+        type="button"
+        className="icon-btn line-edit"
+        onClick={e => {
+          e.stopPropagation()
+          onEdit(index)
+        }}
+        title="Takes & edit line"
+        aria-label={`Takes and edit line ${index + 1}`}
+      >
+        <Icon name="edit" size={16} />
+      </button>
     </div>
   )
 })

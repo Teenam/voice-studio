@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { db } from "../lib/storage"
 import type { ScriptLine, ScriptVersion, Take } from "../lib/types"
 import { Producer, type ChatMsg, type Fix } from "../lib/producer"
@@ -17,6 +17,8 @@ export function Panel(props: {
   takes: Take[]
   producer: Producer | null
   onClose: () => void
+  onTakePlay: (el: HTMLAudioElement) => void
+  onTakeStop: (el: HTMLAudioElement) => void
   onTakeChange: (t: Take) => void
   onTakeDelete: (t: Take) => void
   onEditLine: (lineId: string, text: string, label?: string) => Promise<ScriptVersion>
@@ -53,7 +55,14 @@ export function Panel(props: {
   )
 }
 
-function Takes(props: { line: ScriptLine; takes: Take[]; onTakeChange: (t: Take) => void; onTakeDelete: (t: Take) => void }) {
+function Takes(props: {
+  line: ScriptLine
+  takes: Take[]
+  onTakePlay: (el: HTMLAudioElement) => void
+  onTakeStop: (el: HTMLAudioElement) => void
+  onTakeChange: (t: Take) => void
+  onTakeDelete: (t: Take) => void
+}) {
   const mine = props.takes.filter(t => t.lineId === props.line.id).sort((a, b) => b.createdAt - a.createdAt)
   const chosen = chosenTake(props.takes, props.line.id)
   if (!mine.length) return <p className="muted">No takes yet. Turn the mic on and read this line.</p>
@@ -66,8 +75,18 @@ function Takes(props: { line: ScriptLine; takes: Take[]; onTakeChange: (t: Take)
   )
 }
 
-function TakeRow(props: { take: Take; line: ScriptLine; chosen: boolean; onTakeChange: (t: Take) => void; onTakeDelete: (t: Take) => void }) {
+function TakeRow(props: {
+  take: Take
+  line: ScriptLine
+  chosen: boolean
+  onTakePlay: (el: HTMLAudioElement) => void
+  onTakeStop: (el: HTMLAudioElement) => void
+  onTakeChange: (t: Take) => void
+  onTakeDelete: (t: Take) => void
+}) {
   const [url, setUrl] = useState<string | null>(null)
+  const audioRef = useRef<HTMLAudioElement | null>(null)
+  const { onTakePlay, onTakeStop } = props
   const t = props.take
   useEffect(() => {
     let u: string | null = null
@@ -78,6 +97,16 @@ function TakeRow(props: { take: Take; line: ScriptLine; chosen: boolean; onTakeC
       if (u) URL.revokeObjectURL(u)
     }
   }, [t.id])
+  useEffect(() => {
+    const el = audioRef.current
+    if (el) {
+      el.muted = false
+      el.volume = 1
+    }
+    return () => {
+      if (el) onTakeStop(el)
+    }
+  }, [url, onTakeStop])
   const stale = t.lineText !== props.line.text
   return (
     <div className={"take " + (props.chosen ? "chosen" : "") + (t.incomplete ? " incomplete" : "")}>
@@ -87,7 +116,18 @@ function TakeRow(props: { take: Take; line: ScriptLine; chosen: boolean; onTakeC
         {stale && <span className="pill warn">older text</span>}
         {props.chosen && <span className="pill ok">used in export</span>}
       </div>
-      {url && <audio controls src={url} preload="none" />}
+      {url && (
+        <audio
+          ref={audioRef}
+          controls
+          muted={false}
+          src={url}
+          preload="none"
+          onPlay={e => onTakePlay(e.currentTarget)}
+          onPause={e => onTakeStop(e.currentTarget)}
+          onEnded={e => onTakeStop(e.currentTarget)}
+        />
+      )}
       {t.transcript && <div className="heard">“{t.transcript}”</div>}
       {stale && <div className="muted small">Read as: {t.lineText}</div>}
       <div className="chips">

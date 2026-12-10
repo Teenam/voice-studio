@@ -60,6 +60,7 @@ function load(kind: Kind) {
           p = await create("webgpu", { encoder_model: "fp32", decoder_model_merged: "q4" })
         } catch {
           device = "wasm"
+          self.postMessage({ type: "progress", kind, status: "reset" })
           p = await create("wasm", "q8")
         }
       } else {

@@ -21,10 +21,17 @@ type Pending = {
   startedAt: number
 }
 
+type DownloadTracker = {
+  sawTotal: boolean
+  files: Map<string, { loaded: number; total: number }>
+  lastPct: number | null
+}
+
 /** Client for the on-device workers (Moonshine live + Whisper word times). */
 export class LocalSTT {
   private workers: Partial<Record<"live" | "words", Worker>> = {}
   private pending = new Map<number, Pending>()
+  private downloads: Partial<Record<"live" | "words", DownloadTracker>> = {}
   private nextId = 1
   private readonly mobile: boolean
   private readonly createWorker: (kind: "live" | "words") => Worker
@@ -38,6 +45,99 @@ export class LocalSTT {
     this.createWorker = opts.createWorker ?? (() => new Worker(new URL("./stt-worker.ts", import.meta.url), { type: "module" }))
   }
 
+  private trackerFor(kind: "live" | "words"): DownloadTracker {
+    let t = this.downloads[kind]
+    if (!t) {
+      t = { sawTotal: false, files: new Map(), lastPct: null }
+      this.downloads[kind] = t
+    }
+    return t
+  }
+
+  private resetTracker(kind: "live" | "words") {
+    delete this.downloads[kind]
+  }
+
+  private handleProgress(
+    kind: "live" | "words",
+    m: { status?: string; file?: string; progress?: number; loaded?: number; total?: number },
+  ) {
+    if (m.status === "reset") {
+      this.resetTracker(kind)
+      this.set(kind, "loading")
+      return
+    }
+    const tracker = this.trackerFor(kind)
+    const hasBytes = typeof m.total === "number" && m.total > 0 && typeof m.loaded === "number"
+    const hasPct = m.total == null && typeof m.progress === "number" && Number.isFinite(m.progress)
+
+    if (m.status === "progress_total") {
+      const raw = hasBytes ? (m.loaded! / m.total!) * 100 : hasPct ? m.progress! : null
+      if (raw !== null) {
+        tracker.sawTotal = true
+        const pct = Math.min(100, Math.max(0, Math.round(raw)))
+        tracker.lastPct = pct
+        this.set(kind, `downloading ${pct}%`)
+      } else if (tracker.lastPct === null) {
+        this.set(kind, "downloading")
+      }
+      return
+    }
+
+    if (m.status === "progress") {
+      if (tracker.sawTotal) return
+      if (m.file && hasBytes) {
+        tracker.files.set(m.file, { loaded: Math.min(m.loaded!, m.total!), total: m.total! })
+      } else if (m.file && hasPct) {
+        tracker.files.set(m.file, { loaded: Math.min(100, Math.max(0, m.progress!)), total: 100 })
+      }
+      if (tracker.files.size > 0) {
+        let loaded = 0
+        let total = 0
+        for (const f of tracker.files.values()) {
+          loaded += f.loaded
+          total += f.total
+        }
+        if (total > 0) {
+          const pct = Math.min(100, Math.max(0, Math.round((loaded / total) * 100)))
+          tracker.lastPct = pct
+          this.set(kind, `downloading ${pct}%`)
+        }
+      } else {
+        const raw = hasBytes ? (m.loaded! / m.total!) * 100 : hasPct ? m.progress! : null
+        if (raw !== null) {
+          const pct = Math.min(100, Math.max(0, Math.round(raw)))
+          tracker.lastPct = pct
+          this.set(kind, `downloading ${pct}%`)
+        }
+      }
+      return
+    }
+
+    if (m.status === "done") {
+      if (!tracker.sawTotal && m.file && tracker.files.has(m.file)) {
+        const prev = tracker.files.get(m.file)!
+        tracker.files.set(m.file, { loaded: prev.total, total: prev.total })
+        let loaded = 0
+        let total = 0
+        for (const f of tracker.files.values()) {
+          loaded += f.loaded
+          total += f.total
+        }
+        if (total > 0) {
+          const pct = Math.min(100, Math.max(0, Math.round((loaded / total) * 100)))
+          tracker.lastPct = pct
+          this.set(kind, `downloading ${pct}%`)
+        }
+      }
+      return
+    }
+
+    if (m.status === "initiate" || m.status === "download") {
+      if (tracker.lastPct === null) this.set(kind, "downloading")
+    }
+  }
+
   private configFor(kind: "live" | "words") {
     if (kind !== "live") return {}
     return {
@@ -48,6 +148,7 @@ export class LocalSTT {
 
   private failWorker(kind: "live" | "words", message: string, worker?: Worker) {
     if (worker && this.workers[kind] !== worker) return
+    this.resetTracker(kind)
     const cur = this.workers[kind]
     if (cur) {
       delete this.workers[kind]
@@ -71,12 +172,14 @@ export class LocalSTT {
         if (this.workers[kind] !== current) return
         const m = e.data
         if (m.type === "progress") {
-          const raw = m.total ? (m.loaded / m.total) * 100 : typeof m.progress === "number" ? m.progress : null
-          const pct = raw !== null ? Math.min(100, Math.max(0, Math.round(raw))) : null
-          if (m.status === "progress" && pct !== null) this.set(m.kind, `downloading ${pct}%`)
-          else if (m.status === "initiate") this.set(m.kind, "downloading")
-        } else if (m.type === "ready") this.set(m.kind, `ready (${m.device})`)
-        else if (m.type === "error" && !m.id) this.set(m.kind, "error: " + m.message)
+          this.handleProgress(m.kind, m)
+        } else if (m.type === "ready") {
+          this.resetTracker(m.kind)
+          this.set(m.kind, `ready (${m.device})`)
+        } else if (m.type === "error" && !m.id) {
+          this.resetTracker(m.kind)
+          this.set(m.kind, "error: " + m.message)
+        }
         if (m.id && this.pending.has(m.id)) {
           const p = this.pending.get(m.id)!
           this.pending.delete(m.id)
@@ -111,6 +214,7 @@ export class LocalSTT {
   }
 
   private set(kind: "live" | "words", s: string) {
+    if (this.status[kind] === s) return
     this.status = { ...this.status, [kind]: s }
     this.onStatus?.(this.status)
   }
@@ -122,6 +226,7 @@ export class LocalSTT {
         delete this.workers[kind]
         old.terminate()
       }
+      this.resetTracker(kind)
       this.set(kind, "loading")
       try {
         this.workerFor(kind).postMessage({ type: "load", kind, ...this.configFor(kind) })

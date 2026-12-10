@@ -156,11 +156,20 @@ code { background: var(--raised); padding: 1px 5px; border-radius: 4px; font-siz
 .line.past { color: var(--dim); }
 .line:hover:not(.current) { background: rgba(255, 255, 255, 0.02); }
 .line.current { color: var(--text); background: var(--surface); }
-.line.selected { box-shadow: inset 0 0 0 1px var(--line-strong); }
 .line .gutter { width: 2.6em; flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; font-size: 0.42em; padding-top: 0.7em; }
 .line .num { color: var(--dim); font-variant-numeric: tabular-nums; }
 .line.current .num { color: var(--muted); }
-.line .text { flex: 1; }
+.line .text { flex: 1; min-width: 0; }
+.line .line-edit {
+  flex: none; align-self: flex-start; font-size: 15px; margin-top: 4px;
+  opacity: 0; pointer-events: none;
+  transition: opacity 150ms var(--ease), background 120ms var(--ease), color 120ms var(--ease);
+}
+.line.current .line-edit,
+.line:focus-within .line-edit { opacity: 1; pointer-events: auto; }
+@media (hover: hover) {
+  .line:hover .line-edit { opacity: 1; pointer-events: auto; }
+}
 .line.current .text { font-weight: 600; }
 .line .tok { transition: color 160ms var(--ease), opacity 180ms var(--ease); }
 .line .read { color: var(--dim); }
@@ -190,8 +199,10 @@ code { background: var(--raised); padding: 1px 5px; border-radius: 4px; font-siz
 .dock-buttons { display: flex; flex-direction: column; gap: 2px; }
 .phase { font-size: 14px; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 /* Compact live-model status while loading or failed; clears once ready. */
-.dock-model { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--muted); line-height: 1.35; margin-top: -3px; font-variant-numeric: tabular-nums; }
-.dock-model-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dock-model { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; color: var(--muted); line-height: 1.35; font-variant-numeric: tabular-nums; }
+.dock-model-text { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dock-model-bar { flex: 1 0 56px; max-width: 160px; height: 3px; border-radius: 999px; background: var(--raised); overflow: hidden; }
+.dock-model-fill { height: 100%; background: var(--muted); transition: width 150ms ease-out; }
 .dock-model-sep { flex: none; color: var(--dim); }
 .dock-model button.link { flex: none; color: var(--text); }
 /* Messages wrap to two lines instead of being cut; the full text is in the tooltip. */
@@ -270,6 +281,7 @@ code { background: var(--raised); padding: 1px 5px; border-radius: 4px; font-siz
 
 @media (max-width: 820px) {
   .prompter { padding: 0 12px; }
+  .line { gap: 12px; padding: 12px 10px 12px 12px; }
   .panel { position: fixed; left: 0; right: 0; bottom: 0; width: auto; height: 62vh; border-left: none; border-top: 1px solid var(--line); border-radius: var(--r-lg) var(--r-lg) 0 0; z-index: 5; box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.5); }
   /* Two rows: script, status, download, settings / mic, notes, versions … export. */
   .top {

@@ -71,6 +71,18 @@ export const Dock = memo(function Dock(props: {
         {modelLine && (
           <div className="dock-model" title={props.modelStatus.live}>
             <span className="dock-model-text">{modelLine.text}</span>
+            {modelLine.pct !== null && (
+              <div
+                className="dock-model-bar"
+                role="progressbar"
+                aria-label="Voice model download"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={modelLine.pct}
+              >
+                <div className="dock-model-fill" style={{ width: `${modelLine.pct}%` }} />
+              </div>
+            )}
             {modelLine.failed && (
               <>
                 <span className="dock-model-sep" aria-hidden="true">·</span>
@@ -144,11 +156,12 @@ function dedupe(tags: LiveState["tags"]) {
   return [...m.values()]
 }
 
-function formatModelStatus(status: string): { text: string; failed: boolean } | null {
+export function formatModelStatus(status: string): { text: string; pct: number | null; failed: boolean } | null {
   if (!status || status === "not loaded" || status.startsWith("ready")) return null
-  if (status.startsWith("error")) return { text: "Voice model failed", failed: true }
-  const pct = status.match(/(\d+%)/)?.[1]
-  return { text: pct ? `Loading voice model ${pct}` : "Loading voice model…", failed: false }
+  if (status.startsWith("error")) return { text: "Voice model failed", pct: null, failed: true }
+  const m = status.match(/(\d+)%/)
+  const pct = m ? Math.min(100, Math.max(0, Number(m[1]))) : null
+  return { text: pct !== null ? `Loading voice model ${pct}%` : "Loading voice model…", pct, failed: false }
 }
 
 /** While reading, the newest words matter most, so long heard text keeps its end. */

@@ -239,6 +239,7 @@ export class Recorder {
     this.speechDuringFinish = false
     this.prevLine = null
     this.prevLineUntilT = -1
+    this.tokenIndex = -1
     this.ghostTokenIndex = -1
     this.browser?.stop()
     this.emit(true)
@@ -300,6 +301,7 @@ export class Recorder {
     this.speechDuringFinish = false
     this.prevLine = null
     this.prevLineUntilT = -1
+    this.tokenIndex = -1
     this.ghostTokenIndex = -1
     this.browser?.stop()
     this.emit(true)

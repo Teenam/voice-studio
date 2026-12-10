@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AudioEngine, listInputs } from "./lib/audio-engine"
 import { isMobileDevice } from "./lib/device"
+import { PlaybackController } from "./lib/playback"
 import { Recorder, type AdvanceEvent, type FinishedTake, type PrompterState } from "./lib/recorder"
 import { SoundTagger } from "./lib/sound-tagger"
 import { BrowserSTT, LocalSTT, type ModelStatus } from "./lib/stt"
@@ -44,7 +45,7 @@ export default function App() {
   const [versions, setVersions] = useState<ScriptVersion[]>([])
   const [takes, setTakes] = useState<Take[]>([])
   const [current, setCurrent] = useState(0)
-  const [selected, setSelected] = useState<number | null>(null)
+  const [panelOpen, setPanelOpen] = useState(false)
   const [tab, setTab] = useState<Tab>("takes")
   const [prompter, setPrompter] = useState<PrompterState>(idlePrompter)
   const [micOn, setMicOn] = useState(false)
@@ -77,8 +78,8 @@ export default function App() {
   const S = sync.current
 
   // Latest state for engine callbacks.
-  const st = useRef({ settings, project, version, takes, current })
-  st.current = { settings, project, version, takes, current }
+  const st = useRef({ settings, project, version, takes, current, micOn })
+  st.current = { settings, project, version, takes, current, micOn }
 
   const loadSecondaryModels = useCallback(() => {
     E.tagger.load()?.then(() => setTagStatus(E.tagger.status))
@@ -190,7 +191,7 @@ export default function App() {
     setVersions(await db.versions(p.id))
     setTakes(await db.takes(p.id))
     setCurrent(0)
-    setSelected(null)
+    setPanelOpen(false)
   }
 
   const createProject = async (name: string, episode: string, text: string) => {
@@ -312,9 +313,35 @@ export default function App() {
     E.rec.onTake = onTake
   }, [E, onTake])
 
-  // ---- Mic ----
+  // ---- Mic & playback ----
+  const stopMic = useCallback(async () => {
+    E.rec.disarm()
+    E.rec.detach()
+    st.current.micOn = false
+    setMicOn(false)
+    setPrompter(idlePrompter)
+    await E.audio.stop()
+  }, [E])
+
+  const playbackRef = useRef<PlaybackController | null>(null)
+  if (!playbackRef.current) {
+    playbackRef.current = new PlaybackController({
+      isMicOn: () => st.current.micOn || E.audio.active,
+      stopMic,
+      onMicStoppedForPlayback: () => setMessage("Mic turned off to play — tap the mic button to turn it back on"),
+    })
+  }
+  const playback = playbackRef.current
+  const onTakePlay = useCallback((el: HTMLAudioElement) => {
+    void playback.handlePlay(el)
+  }, [playback])
+  const onTakeStop = useCallback((el: HTMLAudioElement) => {
+    playback.handleStop(el)
+  }, [playback])
+
   const startMic = async (file?: File) => {
     try {
+      playback.stopAll()
       const cur = st.current.settings
       if (file) {
         await E.audio.startFile(file)
@@ -336,19 +363,13 @@ export default function App() {
       }
       E.rec.attach()
       E.rec.arm()
+      st.current.micOn = true
       setMicOn(true)
       const i = E.audio.info
       if (i && !i.processingOff) flash("The browser kept some voice processing on; breaths may be softened.")
     } catch (e) {
       flash("Mic error: " + String((e as Error).message))
     }
-  }
-  const stopMic = async () => {
-    E.rec.disarm()
-    E.rec.detach()
-    await E.audio.stop()
-    setMicOn(false)
-    setPrompter(idlePrompter)
   }
   const toggleMic = () => (micOn ? stopMic() : startMic())
   if (import.meta.env.DEV) (window as unknown as { __vs: object }).__vs = { startFile: (b: Blob) => stopMic().then(() => startMic(b as File)), E, getState: () => st.current }
@@ -362,7 +383,14 @@ export default function App() {
   const onSelectLine = useCallback(
     (i: number) => {
       if (E.rec.phase !== "recording") setCurrent(i)
-      setSelected(i)
+    },
+    [E],
+  )
+  const onOpenLine = useCallback(
+    (i: number) => {
+      if (E.rec.phase !== "recording") setCurrent(i)
+      setPanelOpen(true)
+      setTab(t => (t === "versions" ? "takes" : t))
     },
     [E],
   )
@@ -406,14 +434,17 @@ export default function App() {
     const v = st.current.version!
     const idx = v.lines.findIndex(l => l.id === lineId)
     await commitVersion(deriveVersion(v, `Line inserted after ${idx + 1}`, ls => [...ls.slice(0, idx + 1), { id: newLineId(), text: "New line" }, ...ls.slice(idx + 1)]))
-    setSelected(idx + 1)
+    setCurrent(idx + 1)
+    setPanelOpen(true)
     setTab("line")
   }
   const deleteLine = async (lineId: string) => {
     const v = st.current.version!
     const idx = v.lines.findIndex(l => l.id === lineId)
+    const nextLen = v.lines.length - 1
     await commitVersion(deriveVersion(v, `Line ${idx + 1} removed`, ls => ls.filter(l => l.id !== lineId)))
-    setSelected(null)
+    setCurrent(c => Math.max(0, Math.min(nextLen - 1, c)))
+    setPanelOpen(false)
   }
   const openVersion = async (id: string) => {
     const p = { ...project!, currentVersionId: id }
@@ -463,7 +494,7 @@ export default function App() {
       </div>
     )
 
-  const selLine = selected !== null ? version.lines[selected] ?? null : null
+  const curLine = version.lines[current] ?? null
   const isApple = /iPhone|iPad/.test(navigator.userAgent)
   const standalone = window.matchMedia?.("(display-mode: standalone)").matches
   const syncText =
@@ -480,7 +511,7 @@ export default function App() {
   const micLabel = inputs.find(d => d.deviceId === settings.deviceId)?.label || (settings.deviceId ? "Mic " + settings.deviceId.slice(0, 4) : "Default mic")
 
   return (
-    <div className={"app studio " + (selLine ? "with-panel" : "")}>
+    <div className={"app studio " + (panelOpen ? "with-panel" : "")}>
       <header className="top">
         <div className="top-id">
           <a className="icon-btn" href="https://teenam.github.io/#voice-studio" title="All apps (teenam.github.io)" aria-label="Back to all apps">
@@ -548,7 +579,7 @@ export default function App() {
           <button
             className="quiet"
             onClick={() => {
-              setSelected(selected ?? current)
+              setPanelOpen(true)
               setTab("versions")
             }}
           >
@@ -594,37 +625,37 @@ export default function App() {
           recording={prompter.phase === "recording"}
           fontSize={settings.fontSize}
           showNotes={showNotes}
-          selectedId={selLine?.id ?? null}
           onSelect={onSelectLine}
+          onEdit={onOpenLine}
         />
-        {selLine !== null || tab === "versions" ? (
-          selected !== null && (
-            <Panel
-              tab={tab}
-              setTab={setTab}
-              line={selLine}
-              lineIndex={selected}
-              version={version}
-              versions={versions}
-              takes={takes}
-              producer={producer}
-              onClose={() => setSelected(null)}
-              onTakeChange={async t => {
-                await db.saveTake(t)
-                setTakes(ts => ts.map(x => (x.id === t.id ? t : x)))
-              }}
-              onTakeDelete={async t => {
-                await db.deleteTake(t.id)
-                setTakes(ts => ts.filter(x => x.id !== t.id))
-              }}
-              onEditLine={editLine}
-              onApplyFixes={applyFixes}
-              onInsertAfter={insertAfter}
-              onDeleteLine={deleteLine}
-              onOpenVersion={openVersion}
-            />
-          )
-        ) : null}
+        {panelOpen && (
+          <Panel
+            tab={tab}
+            setTab={setTab}
+            line={curLine}
+            lineIndex={current}
+            version={version}
+            versions={versions}
+            takes={takes}
+            producer={producer}
+            onClose={() => setPanelOpen(false)}
+            onTakePlay={onTakePlay}
+            onTakeStop={onTakeStop}
+            onTakeChange={async t => {
+              await db.saveTake(t)
+              setTakes(ts => ts.map(x => (x.id === t.id ? t : x)))
+            }}
+            onTakeDelete={async t => {
+              await db.deleteTake(t.id)
+              setTakes(ts => ts.filter(x => x.id !== t.id))
+            }}
+            onEditLine={editLine}
+            onApplyFixes={applyFixes}
+            onInsertAfter={insertAfter}
+            onDeleteLine={deleteLine}
+            onOpenVersion={openVersion}
+          />
+        )}
       </main>
 
       <Dock

@@ -43,6 +43,10 @@ export class AudioEngine {
     return this.ctx?.sampleRate ?? 48000
   }
 
+  get active() {
+    return !!(this.stream || this.fileSource || this.ctx)
+  }
+
   subscribe(fn: FrameListener) {
     this.listeners.add(fn)
     return () => this.listeners.delete(fn)
@@ -110,14 +114,19 @@ export class AudioEngine {
   }
 
   async stop() {
-    this.fileSource?.stop()
+    try {
+      this.fileSource?.stop()
+    } catch {
+      // Already stopped.
+    }
     this.fileSource = null
     this.stream?.getTracks().forEach(t => t.stop())
     this.stream = null
     this.node?.disconnect()
     this.node = null
-    if (this.ctx) await this.ctx.close().catch(() => {})
+    const ctx = this.ctx
     this.ctx = null
+    if (ctx) await ctx.close().catch(() => {})
   }
 }
 
