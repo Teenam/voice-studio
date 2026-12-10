@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { parseScript } from "../lib/script"
 import { SAMPLE_SCRIPT } from "../lib/sample-script"
+import { Icon } from "./Icon"
 
 const slug = (s: string) =>
   s
@@ -25,6 +26,10 @@ export function Import(props: { onCreate: (name: string, episode: string, text: 
 
   return (
     <div className="import">
+      <a className="icon-btn back" href="https://teenam.github.io/#voice-studio" title="All apps (teenam.github.io)">
+        <Icon name="back" />
+        teenam
+      </a>
       <h1>New script</h1>
       <p className="muted">
         Paste the script or open the <code>script.md</code> file. A table with a <b>Voice</b> column is read line by line; the

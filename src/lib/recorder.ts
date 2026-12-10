@@ -7,7 +7,7 @@ import type { SoundTagger } from "./sound-tagger"
 import type { LocalSTT, BrowserSTT } from "./stt"
 import type { MeterSample, SoundEvent } from "./types"
 import { concat, resampleTo16k } from "./wav"
-import { computeSpeechRecognitionTokenIndex } from "./speech-matcher"
+import { matchLiveTokenIndex } from "./speech-matcher"
 import { lineTokens } from "./script"
 import type { TextElement } from "./word-tokenizer"
 import { digitsToWords } from "./numbers"
@@ -30,6 +30,11 @@ export interface LiveState {
   tags: { tag: string; score: number; at: number }[]
 }
 
+export interface PrompterState {
+  phase: Phase
+  tokenIndex: number
+}
+
 export interface FinishedTake {
   samples: Float32Array
   sampleRate: number
@@ -48,19 +53,32 @@ export interface RecorderOptions {
   engine: "local" | "browser" | "off"
 }
 
+type PrerollFrame = {
+  frame: Float32Array
+  speaking: boolean
+  db: number
+  pitchHz: number | null
+}
+
 const YAMNET_WIN = 15600 // 0.975 s at 16 kHz
 const PREROLL_SEC = 0.4
+const MAX_PENDING_PREROLL_SEC = 10
 const TAIL_SEC = 0.35
 const MIN_VOICED_SEC = 0.4
-const COMPLETE_AT = 0.6
+const COMPLETE_AT = 0.5
+const LIVE_WIN_SEC = 7
+const FINAL_WIN_SEC = 8
+const FIRST_LIVE_AT = 0.5
 
 export class Recorder {
   phase: Phase = "idle"
-  opts: RecorderOptions
+  private _opts: RecorderOptions
   private unsub: (() => void) | null = null
   private detector = PitchDetector.forFloat32Array(FRAME_SIZE)
   private floor = -60
-  private preroll: Float32Array[] = []
+  private preroll: PrerollFrame[] = []
+  private speechDuringFinish = false
+  private lineText = ""
   private chunks: Float32Array[] = []
   private chunks16: Float32Array[] = []
   private len16 = 0
@@ -71,7 +89,10 @@ export class Recorder {
   private meter: MeterSample[] = []
   private sounds: SoundEvent[] = []
   private nextTagAt = 0.5
-  private nextLiveAt = 0.7
+  private nextLiveAt = FIRST_LIVE_AT
+  private liveInFlight = false
+  private lastLiveVoiceT = -1
+  private takeGen = 0
   private liveText = ""
   private tokens: TextElement[] = []
   private tokenCount = 0
@@ -81,8 +102,12 @@ export class Recorder {
   private energy = 0
   private sr = 48000
   onState: ((s: LiveState) => void) | null = null
+  onPrompterState: ((s: PrompterState) => void) | null = null
   onTake: ((t: FinishedTake) => void) | null = null
+  private stateListeners = new Set<(s: LiveState) => void>()
   private lastEmit = 0
+  private lastPrompterPhase: Phase = "idle"
+  private lastPrompterToken = -1
 
   constructor(
     private engine: AudioEngine,
@@ -91,8 +116,33 @@ export class Recorder {
     private browser: BrowserSTT | null,
     opts: RecorderOptions,
   ) {
-    this.opts = opts
-    if (browser) browser.onText = text => this.setLiveText(text)
+    this._opts = opts
+    if (browser) {
+      browser.onText = text => {
+        if (this.phase === "recording") this.setLiveText(text)
+      }
+    }
+  }
+
+  get opts(): RecorderOptions {
+    return this._opts
+  }
+
+  set opts(next: RecorderOptions) {
+    const prev = this._opts
+    this._opts = next
+    if (prev.engine === "browser" && next.engine !== "browser") {
+      this.browser?.stop()
+    } else if (prev.engine !== "browser" && next.engine === "browser" && (this.phase === "armed" || this.phase === "recording")) {
+      this.browser?.start()
+    }
+  }
+
+  subscribeState(fn: (s: LiveState) => void) {
+    this.stateListeners.add(fn)
+    return () => {
+      this.stateListeners.delete(fn)
+    }
   }
 
   attach() {
@@ -103,25 +153,43 @@ export class Recorder {
   detach() {
     this.unsub?.()
     this.unsub = null
+    this.takeGen++
     this.phase = "idle"
+    this.preroll = []
+    this.speakingFrames = 0
+    this.speechDuringFinish = false
     this.browser?.stop()
+    this.emit(true)
   }
 
   setLine(text: string) {
+    if (text === this.lineText) return
+    this.lineText = text
     this.tokens = lineTokens(text)
     this.tokenCount = this.tokens.filter(t => t.type === "TOKEN").length
     this.tokenIndex = -1
+    this.emitPrompter()
   }
 
   arm() {
-    if (this.phase === "recording" || this.phase === "finishing") return
+    if (!this.unsub || this.phase === "recording" || this.phase === "finishing") return
     this.phase = "armed"
+    if (this._opts.engine === "browser") this.browser?.start()
+    if (this.speechDuringFinish) {
+      this.speechDuringFinish = false
+      this.begin()
+      return
+    }
     this.emit(true)
   }
 
   disarm() {
-    if (this.phase === "recording") this.finish(false, true)
+    if (this.phase === "recording") void this.finish(false, true)
+    this.takeGen++
     this.phase = "idle"
+    this.preroll = []
+    this.speakingFrames = 0
+    this.speechDuringFinish = false
     this.browser?.stop()
     this.emit(true)
   }
@@ -134,12 +202,13 @@ export class Recorder {
 
   /** End the take now and count it as complete. */
   forceStop() {
-    if (this.phase === "recording") this.finish(true)
+    if (this.phase === "recording") void this.finish(true)
   }
 
   /** Throw the current take away and wait for the line again. */
   discard() {
     if (this.phase === "recording") {
+      this.takeGen++
       this.reset()
       this.phase = "armed"
       this.emit(true)
@@ -156,7 +225,8 @@ export class Recorder {
     this.meter = []
     this.sounds = []
     this.nextTagAt = 0.5
-    this.nextLiveAt = 0.7
+    this.nextLiveAt = FIRST_LIVE_AT
+    this.lastLiveVoiceT = -1
     this.liveText = ""
     this.tokenIndex = -1
     this.recentPitch = []
@@ -165,11 +235,27 @@ export class Recorder {
 
   private begin() {
     this.reset()
+    this.takeGen++
     this.phase = "recording"
-    for (const p of this.preroll) this.push(p)
+    this.speechDuringFinish = false
+    for (const p of this.preroll) {
+      this.push(p.frame)
+      if (p.speaking) {
+        this.lastVoiceT = this.t
+        this.voicedSec += p.frame.length / this.sr
+      }
+      this.meter.push({ t: round(this.t, 3), db: round(p.db, 1), pitchHz: p.pitchHz ? round(p.pitchHz, 1) : null })
+      if (p.pitchHz) {
+        this.recentPitch.push({ t: this.t, st: 12 * Math.log2(p.pitchHz / 110) })
+      }
+    }
     this.preroll = []
-    if (this.opts.engine === "browser") this.browser?.start()
+    this.speakingFrames = 0
+    if (this._opts.engine === "browser") this.browser?.start()
     this.emit(true)
+    if (this.t - this.lastVoiceT >= this._opts.silenceSec && this.voicedSec >= MIN_VOICED_SEC) {
+      void this.finish(false)
+    }
   }
 
   private push(frame: Float32Array) {
@@ -201,10 +287,22 @@ export class Recorder {
     this.energy = this.energy * 0.8 + target * 0.2
 
     if (this.phase === "armed") {
-      this.preroll.push(new Float32Array(frame))
+      this.preroll.push({ frame: new Float32Array(frame), speaking, db, pitchHz })
       while (this.preroll.length * dur > PREROLL_SEC) this.preroll.shift()
       this.speakingFrames = speaking ? this.speakingFrames + 1 : 0
       if (this.speakingFrames >= 2) this.begin()
+    } else if (this.phase === "finishing" || (this.phase === "idle" && this.speechDuringFinish)) {
+      this.preroll.push({ frame: new Float32Array(frame), speaking, db, pitchHz })
+      if (!this.speechDuringFinish) {
+        while (this.preroll.length * dur > PREROLL_SEC) this.preroll.shift()
+        this.speakingFrames = speaking ? this.speakingFrames + 1 : 0
+        if (this.speakingFrames >= 2) this.speechDuringFinish = true
+      } else {
+        while (this.preroll.length * dur > MAX_PENDING_PREROLL_SEC) this.preroll.shift()
+      }
+    } else if (this.phase === "idle") {
+      this.preroll.push({ frame: new Float32Array(frame), speaking, db, pitchHz })
+      while (this.preroll.length * dur > PREROLL_SEC) this.preroll.shift()
     } else if (this.phase === "recording") {
       this.push(frame)
       const t = this.t
@@ -221,16 +319,17 @@ export class Recorder {
         this.nextTagAt = t + 0.5
         this.runTagger(t)
       }
-      if (this.opts.engine === "local" && t >= this.nextLiveAt) {
-        this.nextLiveAt = t + 0.7
-        this.runLive()
+      if (this._opts.engine === "local" && !this.liveInFlight && t >= this.nextLiveAt && this.lastVoiceT > this.lastLiveVoiceT) {
+        void this.runLive()
       }
-      if (t - this.lastVoiceT >= this.opts.silenceSec && this.voicedSec >= MIN_VOICED_SEC) {
-        this.finish(false)
-      } else if (t - this.lastVoiceT >= this.opts.silenceSec + 1.5 && this.voicedSec < MIN_VOICED_SEC) {
+      if (t - this.lastVoiceT >= this._opts.silenceSec && this.voicedSec >= MIN_VOICED_SEC) {
+        void this.finish(false)
+      } else if (t - this.lastVoiceT >= this._opts.silenceSec + 1.5 && this.voicedSec < MIN_VOICED_SEC) {
         // A click or a cough, not a reading: drop it and keep waiting.
+        this.takeGen++
         this.reset()
         this.phase = "armed"
+        this.emit(true)
       }
     }
     this.tags = this.tags.filter(x => performance.now() - x.at < 2500)
@@ -249,7 +348,7 @@ export class Recorder {
     const { tags } = this.tagger.classify(win)
     const start = Math.max(0, t - win.length / 16000)
     for (const { tag, score } of tags) {
-      if (score < this.opts.soundThreshold) continue
+      if (score < this._opts.soundThreshold) continue
       this.tags.push({ tag, score, at: performance.now() })
       const prev = [...this.sounds].reverse().find(s => s.label === tag)
       if (prev && start <= prev.end + 0.3) {
@@ -260,64 +359,149 @@ export class Recorder {
   }
 
   private async runLive() {
-    if (!this.local || !this.local.status.live.startsWith("ready")) return
-    const audio = this.last16(16000 * 20)
-    const text = await this.local.live(new Float32Array(audio))
-    if (text !== null && this.phase === "recording") this.setLiveText(text)
+    if (!this.local || !this.local.status.live.startsWith("ready") || this.liveInFlight) return
+    const gen = this.takeGen
+    this.liveInFlight = true
+    this.lastLiveVoiceT = this.lastVoiceT
+    const t0 = performance.now()
+    try {
+      const audio = this.last16(16000 * LIVE_WIN_SEC).slice()
+      const text = await this.local.live(audio, false)
+      const elapsedSec = (performance.now() - t0) / 1000
+      if (gen === this.takeGen && this.phase === "recording") {
+        const gap = Math.max(0.2, Math.min(0.5, elapsedSec * 0.25))
+        this.nextLiveAt = this.t + gap
+        if (text !== null) this.setLiveText(text)
+      }
+    } finally {
+      this.liveInFlight = false
+    }
   }
 
   private setLiveText(text: string) {
+    const prevText = this.liveText
+    const prevToken = this.tokenIndex
     this.liveText = text
     if (this.tokenCount && text) {
-      this.tokenIndex = computeSpeechRecognitionTokenIndex(digitsToWords(text), this.tokens, 0)
+      this.tokenIndex = matchLiveTokenIndex(digitsToWords(text), this.tokens, this.tokenIndex)
     }
-    this.emit(true)
+    if (this.liveText !== prevText || this.tokenIndex !== prevToken) {
+      this.emit(true)
+    }
   }
 
   private progress() {
-    if (this.tokenIndex < 0 || !this.tokenCount) return 0
-    const done = this.tokens.slice(0, this.tokenIndex + 1).filter(t => t.type === "TOKEN").length
-    return done / this.tokenCount
+    return progressOf(this.tokens, this.tokenCount, this.tokenIndex)
   }
 
   private hasEngine() {
-    if (this.opts.engine === "local") return !!this.local?.status.live.startsWith("ready")
-    if (this.opts.engine === "browser") return !!this.browser?.supported
+    if (this._opts.engine === "local") return !!this.local?.status.live.startsWith("ready")
+    if (this._opts.engine === "browser") return !!this.browser?.supported
     return false
   }
 
   private async finish(forcedComplete: boolean, silent = false) {
-    this.phase = "finishing"
-    this.emit(true)
+    if (silent) {
+      this.takeGen++
+      this.reset()
+      this.phase = "idle"
+      this.emit(true)
+      return
+    }
+
+    const gen = ++this.takeGen
     const sr = this.sr
     const keep = Math.min(this.t, this.lastVoiceT + TAIL_SEC)
     const all = concat(this.chunks)
     const samples = all.slice(0, Math.floor(keep * sr))
     const audio16k = resampleTo16k(samples, sr)
-    if (this.opts.engine === "local" && this.hasEngine()) {
-      const text = await this.local!.live(audio16k)
-      if (text !== null) this.setLiveText(text)
+    const meter = this.meter.filter(m => m.t <= keep)
+    const sounds = this.sounds.filter(s => s.start <= keep)
+    const voicedSec = this.voicedSec
+    const snapTokens = this.tokens
+    const snapTokenCount = this.tokenCount
+    let snapLiveText = this.liveText
+    let snapTokenIndex = this.tokenIndex
+
+    // Seed preroll with trailing silent frames after `keep` so speech starting immediately
+    // during finishing still gets room-tone preroll before the first word.
+    const keepChunkIdx = Math.ceil((keep * sr) / FRAME_SIZE)
+    const trailing = this.chunks.slice(keepChunkIdx)
+    const maxPrerollFrames = Math.max(1, Math.floor((PREROLL_SEC * sr) / FRAME_SIZE))
+    this.preroll = trailing.slice(-maxPrerollFrames).map(frame => ({
+      frame,
+      speaking: false,
+      db: this.floor,
+      pitchHz: null,
+    }))
+    this.speakingFrames = 0
+    this.speechDuringFinish = false
+
+    this.phase = "finishing"
+    this.emit(true)
+
+    if (this._opts.engine === "local" && this.hasEngine()) {
+      const maxFinal = 16000 * FINAL_WIN_SEC
+      const finalAudio = audio16k.length > maxFinal ? audio16k.subarray(audio16k.length - maxFinal).slice() : audio16k
+      const text = await this.local!.live(finalAudio, true)
+      if (this.phase !== "finishing" || this.takeGen !== gen) {
+        // Mic turned off while the last transcription ran: the take was already complete, keep it.
+        if (voicedSec >= MIN_VOICED_SEC) {
+          const liveText = text ?? snapLiveText
+          this.onTake?.({ samples, sampleRate: sr, audio16k, meter, sounds, liveText, incomplete: false, voicedSec, durationSec: round(samples.length / sr, 3) })
+        }
+        return
+      }
+      if (text !== null) {
+        snapLiveText = text
+        this.liveText = text
+        if (snapTokenCount && text) {
+          snapTokenIndex = matchLiveTokenIndex(digitsToWords(text), snapTokens, snapTokenIndex)
+          this.tokenIndex = snapTokenIndex
+        }
+        this.emit(true)
+      }
     }
-    if (this.opts.engine === "browser") this.browser?.stop()
-    const incomplete = !forcedComplete && this.hasEngine() && this.progress() < COMPLETE_AT
+
+    const heardTokens = snapLiveText ? lineTokens(digitsToWords(snapLiveText)).filter(t => t.type === "TOKEN") : []
+    const hasUsableText = heardTokens.length > 0 && snapTokenIndex >= 0
+    const prog = progressOf(snapTokens, snapTokenCount, snapTokenIndex)
+    const incomplete =
+      !forcedComplete &&
+      this.hasEngine() &&
+      snapTokenCount >= 3 &&
+      hasUsableText &&
+      prog < COMPLETE_AT &&
+      heardTokens.length < snapTokenCount * 0.6
+
     const take: FinishedTake = {
       samples,
       sampleRate: sr,
       audio16k,
-      meter: this.meter.filter(m => m.t <= keep),
-      sounds: this.sounds.filter(s => s.start <= keep),
-      liveText: this.liveText,
+      meter,
+      sounds,
+      liveText: snapLiveText,
       incomplete,
-      voicedSec: this.voicedSec,
+      voicedSec,
       durationSec: round(samples.length / sr, 3),
     }
+
     this.reset()
     this.phase = "idle"
-    if (!silent && take.voicedSec >= MIN_VOICED_SEC) this.onTake?.(take)
+    if (take.voicedSec >= MIN_VOICED_SEC) this.onTake?.(take)
     this.emit(true)
   }
 
+  private emitPrompter() {
+    if (this.phase !== this.lastPrompterPhase || this.tokenIndex !== this.lastPrompterToken) {
+      this.lastPrompterPhase = this.phase
+      this.lastPrompterToken = this.tokenIndex
+      this.onPrompterState?.({ phase: this.phase, tokenIndex: this.tokenIndex })
+    }
+  }
+
   private emit(force: boolean, db = -90, pitchHz: number | null = null) {
+    this.emitPrompter()
     const now = performance.now()
     if (!force && now - this.lastEmit < 50) return
     this.lastEmit = now
@@ -329,7 +513,7 @@ export class Recorder {
       lively = Math.min(1, sd / 5)
     }
     const words = this.liveText ? this.liveText.split(/\s+/).length : 0
-    this.onState?.({
+    const state: LiveState = {
       phase: this.phase,
       db,
       floor: this.floor,
@@ -342,8 +526,16 @@ export class Recorder {
       tokenIndex: this.tokenIndex,
       progress: this.progress(),
       tags: this.tags,
-    })
+    }
+    this.onState?.(state)
+    for (const fn of this.stateListeners) fn(state)
   }
+}
+
+function progressOf(tokens: TextElement[], tokenCount: number, tokenIndex: number) {
+  if (tokenIndex < 0 || !tokenCount) return 0
+  const done = tokens.slice(0, tokenIndex + 1).filter(t => t.type === "TOKEN").length
+  return done / tokenCount
 }
 
 const round = (x: number, d: number) => Math.round(x * 10 ** d) / 10 ** d

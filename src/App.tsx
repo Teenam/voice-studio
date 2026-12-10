@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AudioEngine, listInputs } from "./lib/audio-engine"
-import { Recorder, type FinishedTake, type LiveState } from "./lib/recorder"
+import { Recorder, type FinishedTake, type PrompterState } from "./lib/recorder"
 import { SoundTagger } from "./lib/sound-tagger"
 import { BrowserSTT, LocalSTT, type ModelStatus } from "./lib/stt"
 import { db, requestPersistence, uid } from "./lib/storage"
@@ -30,7 +30,7 @@ function modelDownloadMb(s: S) {
   return `${4 + live[0] + words}–${4 + live[1] + words}` // + 4 MB YAMNet sound tags
 }
 
-const idleLive: LiveState = { phase: "idle", db: -90, floor: -60, pitchHz: null, energy: 0, lively: 0, wpm: null, elapsed: 0, liveText: "", tokenIndex: -1, progress: 0, tags: [] }
+const idlePrompter: PrompterState = { phase: "idle", tokenIndex: -1 }
 
 export default function App() {
   const [settings, setSettings] = useState<S>(defaultSettings)
@@ -42,7 +42,7 @@ export default function App() {
   const [current, setCurrent] = useState(0)
   const [selected, setSelected] = useState<number | null>(null)
   const [tab, setTab] = useState<Tab>("takes")
-  const [live, setLive] = useState<LiveState>(idleLive)
+  const [prompter, setPrompter] = useState<PrompterState>(idlePrompter)
   const [micOn, setMicOn] = useState(false)
   const [inputs, setInputs] = useState<MediaDeviceInfo[]>([])
   const [message, setMessage] = useState("")
@@ -117,7 +117,7 @@ export default function App() {
     const online = () => S.schedule(500)
     window.addEventListener("online", online)
     E.local.onStatus = setModelStatus
-    E.rec.onState = setLive
+    E.rec.onPrompterState = setPrompter
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -182,7 +182,7 @@ export default function App() {
 
   // ---- Takes ----
   const onTake = useCallback(
-    async (ft: FinishedTake) => {
+    (ft: FinishedTake) => {
       const { project, version, takes, current, settings } = st.current
       if (!project || !version) return
       const line = version.lines[current]
@@ -209,38 +209,49 @@ export default function App() {
         kept: false,
         incomplete: ft.incomplete,
       }
-      await db.saveWav(take.id, encodeWav(ft.samples, ft.sampleRate))
-      await db.saveTake(take)
+      st.current.takes = [...takes, take]
       setTakes(ts => [...ts, take])
       if (ft.incomplete) {
         setMessage(`Line ${current + 1} stopped early (take ${n} kept) — read it again`)
+        E.rec.arm()
       } else if (settings.autoAdvance) {
         if (current + 1 < version.lines.length) {
-          setCurrent(current + 1)
+          const next = current + 1
+          st.current.current = next
+          setCurrent(next)
+          E.rec.setLine(version.lines[next].text)
           setMessage(`Line ${current + 1}, take ${n} saved`)
+          E.rec.arm()
         } else {
           setMessage("Last line done — export when ready")
           E.rec.disarm()
-          return
         }
       } else {
         setMessage(`Take ${n} saved`)
       }
-      if (settings.autoAdvance || ft.incomplete) setTimeout(() => E.rec.arm(), 50)
-      // Word times on the device, after the take.
-      if (settings.wordTimes) {
-        E.local.load("words")
-        const w = await E.local.words(ft.audio16k)
-        if (w && w.length) {
-          const span = w[w.length - 1].end - w[0].start
-          const wpm = span > 0.5 ? Math.round((w.length / span) * 60) : take.wpm
-          const updated: Take = { ...take, words: w, wpm, wordSource: "whisper-browser", soundWords: findSoundWords(w), transcript: w.map(x => x.w).join(" ") }
-          await db.saveTake(updated)
-          setTakes(ts => ts.map(t => (t.id === updated.id ? updated : t)))
+      // Persist audio + metadata and run word alignment in the background so the next line starts immediately.
+      void (async () => {
+        try {
+          await db.saveWav(take.id, encodeWav(ft.samples, ft.sampleRate))
+          await db.saveTake(take)
+          S.schedule()
+          if (settings.wordTimes) {
+            E.local.load("words")
+            const w = await E.local.words(ft.audio16k)
+            if (w && w.length) {
+              const span = w[w.length - 1].end - w[0].start
+              const wpm = span > 0.5 ? Math.round((w.length / span) * 60) : take.wpm
+              const updated: Take = { ...take, words: w, wpm, wordSource: "whisper-browser", soundWords: findSoundWords(w), transcript: w.map(x => x.w).join(" ") }
+              await db.saveTake(updated)
+              setTakes(ts => ts.map(t => (t.id === updated.id ? updated : t)))
+            }
+          }
+        } catch (err) {
+          console.error("Background take save failed:", err)
         }
-      }
+      })()
     },
-    [E],
+    [E, S],
   )
   useEffect(() => {
     E.rec.onTake = onTake
@@ -279,16 +290,25 @@ export default function App() {
     E.rec.detach()
     await E.audio.stop()
     setMicOn(false)
-    setLive(idleLive)
+    setPrompter(idlePrompter)
   }
   const toggleMic = () => (micOn ? stopMic() : startMic())
   if (import.meta.env.DEV) (window as unknown as { __vs: object }).__vs = { startFile: (b: Blob) => stopMic().then(() => startMic(b as File)), E }
 
   const tap = () => {
     if (!micOn) return
-    if (live.phase === "recording") E.rec.forceStop()
+    if (E.rec.phase === "recording") E.rec.forceStop()
     else E.rec.forceStart()
   }
+
+  const onSelectLine = useCallback(
+    (i: number) => {
+      if (E.rec.phase !== "recording") setCurrent(i)
+      setSelected(i)
+    },
+    [E],
+  )
+  const onDiscard = useCallback(() => E.rec.discard(), [E])
 
   // Keyboard
   useEffect(() => {
@@ -302,7 +322,7 @@ export default function App() {
         e.preventDefault()
         E.rec.discard()
       } else if (e.code === "KeyM") toggleMic()
-      else if ((e.code === "ArrowDown" || e.code === "ArrowUp") && live.phase !== "recording" && version) {
+      else if ((e.code === "ArrowDown" || e.code === "ArrowUp") && E.rec.phase !== "recording" && version) {
         e.preventDefault()
         setCurrent(c => Math.max(0, Math.min(version.lines.length - 1, c + (e.code === "ArrowDown" ? 1 : -1))))
       }
@@ -370,6 +390,10 @@ export default function App() {
   }
 
   const producer = useMemo(() => (settings.openrouterKey ? new Producer(settings.openrouterKey, settings.model, settings.producerBrief) : null), [settings.openrouterKey, settings.model, settings.producerBrief])
+  const doneCount = useMemo(
+    () => (version ? version.lines.filter(l => takes.some(t => t.lineId === l.id && t.lineText === l.text && !t.incomplete)).length : 0),
+    [version, takes],
+  )
 
   if (!loaded) return <div className="loading">Loading…</div>
   if (!project || !version || showImport)
@@ -381,7 +405,6 @@ export default function App() {
     )
 
   const selLine = selected !== null ? version.lines[selected] ?? null : null
-  const doneCount = version.lines.filter(l => takes.some(t => t.lineId === l.id && t.lineText === l.text && !t.incomplete)).length
   const isApple = /iPhone|iPad/.test(navigator.userAgent)
   const standalone = window.matchMedia?.("(display-mode: standalone)").matches
   const syncText =
@@ -401,6 +424,9 @@ export default function App() {
     <div className={"app studio " + (selLine ? "with-panel" : "")}>
       <header className="top">
         <div className="top-id">
+          <a className="icon-btn" href="https://teenam.github.io/#voice-studio" title="All apps (teenam.github.io)" aria-label="Back to all apps">
+            <Icon name="back" />
+          </a>
           <Picker
             className="project"
             title="Script"
@@ -503,15 +529,12 @@ export default function App() {
           lines={version.lines}
           takes={takes}
           current={current}
-          tokenIndex={live.phase === "recording" || live.phase === "finishing" ? live.tokenIndex : -1}
-          recording={live.phase === "recording"}
+          tokenIndex={prompter.phase === "recording" || prompter.phase === "finishing" ? prompter.tokenIndex : -1}
+          recording={prompter.phase === "recording"}
           fontSize={settings.fontSize}
           showNotes={showNotes}
           selectedId={selLine?.id ?? null}
-          onSelect={i => {
-            if (live.phase !== "recording") setCurrent(i)
-            setSelected(i)
-          }}
+          onSelect={onSelectLine}
         />
         {selLine !== null || tab === "versions" ? (
           selected !== null && (
@@ -543,7 +566,7 @@ export default function App() {
         ) : null}
       </main>
 
-      <Dock live={live} micOn={micOn} message={message} onMic={toggleMic} onTap={tap} onDiscard={() => E.rec.discard()} />
+      <Dock rec={E.rec} micOn={micOn} message={message} onMic={toggleMic} onTap={tap} onDiscard={onDiscard} />
 
       {showSettings && (
         <Settings

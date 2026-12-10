@@ -6,7 +6,8 @@ type SubscriberFunction = (
 export default class SpeechRecognizer {
   private recognizer: SpeechRecognition | null = null
   private subscribers: SubscriberFunction[] = []
-  private shouldListen: Boolean = false
+  private shouldListen = false
+  private running = false
 
   constructor(language: string = "en-US") {
     // Feature-detect the Web Speech API: constructing the recognizer throws
@@ -29,6 +30,10 @@ export default class SpeechRecognizer {
     recognizer.continuous = true
     recognizer.interimResults = true
 
+    recognizer.onstart = () => {
+      this.running = true
+    }
+
     recognizer.onresult = e => {
       let final_transcript = ""
       let interim_transcript = ""
@@ -49,9 +54,31 @@ export default class SpeechRecognizer {
       }
     }
 
+    recognizer.onerror = e => {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+        this.shouldListen = false
+      }
+    }
+
     recognizer.onend = () => {
+      this.running = false
       if (this.shouldListen) {
-        recognizer.start()
+        this.tryStart()
+      }
+    }
+  }
+
+  private tryStart(): void {
+    if (this.recognizer === null || this.running) {
+      return
+    }
+    try {
+      this.running = true
+      this.recognizer.start()
+    } catch (err) {
+      // InvalidStateError means already started or still stopping; onend will reset running.
+      if ((err as DOMException)?.name !== "InvalidStateError") {
+        this.running = false
       }
     }
   }
@@ -61,7 +88,7 @@ export default class SpeechRecognizer {
       return
     }
     this.shouldListen = true
-    this.recognizer.start()
+    this.tryStart()
   }
 
   stop(): void {
@@ -69,7 +96,14 @@ export default class SpeechRecognizer {
       return
     }
     this.shouldListen = false
-    this.recognizer.stop()
+    if (!this.running) {
+      return
+    }
+    try {
+      this.recognizer.stop()
+    } catch {
+      this.running = false
+    }
   }
 
   onresult(subscriber: SubscriberFunction): void {

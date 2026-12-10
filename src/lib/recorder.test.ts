@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import type { AudioEngine, FrameListener } from "./audio-engine"
 import type { SoundTagger } from "./sound-tagger"
+import type { BrowserSTT, LocalSTT } from "./stt"
 import { Recorder, type FinishedTake, type RecorderOptions } from "./recorder"
 import { encodeWav } from "./wav"
 import { SR, frames, readWav24, render, silence, voice, type Segment } from "../test/signals"
@@ -95,5 +96,220 @@ describe("take cutting", () => {
     let err = 0
     for (let i = 0; i < samples.length; i++) err = Math.max(err, Math.abs(samples[i] - takes[0].samples[i]))
     expect(err).toBeLessThan(1e-6)
+  })
+})
+
+/** Flush pending microtasks so async finish() calls settle in deterministic tests. */
+const flush = () => new Promise<void>(r => setTimeout(r, 0))
+
+describe("live STT, finishing preroll, and incomplete gate", () => {
+  it("resolves a final priority transcription even while a periodic live run is in flight", async () => {
+    let listener: FrameListener | null = null
+    const engine = { subscribe: (f: FrameListener) => ((listener = f), () => (listener = null)) } as unknown as AudioEngine
+    const tagger = { ready: false } as unknown as SoundTagger
+
+    // Mock LocalSTT mirroring worker behavior: periodic calls skip while busy, priority calls queue and run next.
+    let inFlight: ((text: string | null) => void) | null = null
+    const queued: Array<() => void> = []
+    const calls: Array<{ priority: boolean; len: number }> = []
+    const local = {
+      status: { live: "ready (wasm)", words: "not loaded" },
+      live: vi.fn((audio: Float32Array, priority = false) => {
+        calls.push({ priority, len: audio.length })
+        if (!inFlight) {
+          return new Promise<string | null>(resolve => {
+            inFlight = v => {
+              inFlight = null
+              resolve(v)
+              queued.shift()?.()
+            }
+          })
+        }
+        if (!priority) return Promise.resolve(null)
+        return new Promise<string | null>(resolve => {
+          queued.push(() => {
+            resolve("Your heart beats sixty to one hundred times a minute.")
+          })
+        })
+      }),
+    } as unknown as LocalSTT
+
+    const rec = new Recorder(engine, tagger, local, null, { silenceSec: 1, soundThreshold: 0.25, engine: "local" })
+    const takes: FinishedTake[] = []
+    rec.onTake = t => {
+      takes.push(t)
+      rec.arm()
+    }
+    rec.attach()
+    rec.setLine("Your heart beats sixty to one hundred times a minute.")
+    rec.arm()
+
+    // Feed speech + trailing silence; periodic live starts during voice and stays in flight when finish() fires.
+    for (const f of frames(render([silence(0.6), voice(1.5), silence(1.2)]))) listener!(f, SR)
+
+    expect(rec.phase).toBe("finishing")
+    expect(calls.some(c => !c.priority)).toBe(true)
+    expect(calls.some(c => c.priority)).toBe(true)
+    expect(takes).toHaveLength(0)
+
+    // Complete the in-flight periodic run with partial text; the queued priority run should resolve with full text.
+    inFlight!("Your heart")
+    await flush()
+
+    expect(takes).toHaveLength(1)
+    expect(takes[0].liveText).toBe("Your heart beats sixty to one hundred times a minute.")
+    expect(takes[0].incomplete).toBe(false)
+    expect(rec.phase).toBe("armed")
+  })
+
+  it("captures speech starting during finishing into the next take's preroll", async () => {
+    let listener: FrameListener | null = null
+    const engine = { subscribe: (f: FrameListener) => ((listener = f), () => (listener = null)) } as unknown as AudioEngine
+    const tagger = { ready: false } as unknown as SoundTagger
+
+    let resolveFinal: ((v: string | null) => void) | null = null
+    let callCount = 0
+    const local = {
+      status: { live: "ready (wasm)", words: "not loaded" },
+      live: vi.fn((_audio: Float32Array, priority = false) => {
+        callCount++
+        if (priority && callCount <= 2) {
+          return new Promise<string | null>(resolve => {
+            resolveFinal = resolve
+          })
+        }
+        return Promise.resolve("Your heart beats sixty to one hundred times a minute.")
+      }),
+    } as unknown as LocalSTT
+
+    const rec = new Recorder(engine, tagger, local, null, { silenceSec: 1, soundThreshold: 0.25, engine: "local" })
+    const takes: FinishedTake[] = []
+    rec.onTake = t => {
+      takes.push(t)
+      rec.setLine("Take a deep breath and read the next sentence clearly.")
+      rec.arm()
+    }
+    rec.attach()
+    rec.setLine("Your heart beats sixty to one hundred times a minute.")
+    rec.arm()
+
+    // Take 1 finishes and pauses in "finishing" while final STT is pending.
+    for (const f of frames(render([silence(0.6), voice(1.0), silence(1.1)]))) listener!(f, SR)
+    expect(rec.phase).toBe("finishing")
+    expect(resolveFinal).not.toBeNull()
+
+    // User starts speaking line 2 for 0.6 s WHILE take 1 is still finishing.
+    for (const f of frames(render([silence(0.1), voice(0.6)]))) listener!(f, SR)
+    expect(rec.phase).toBe("finishing")
+
+    // Now take 1's final STT completes -> onTake re-arms -> take 2 starts immediately with buffered speech + preroll.
+    resolveFinal!("Your heart beats sixty to one hundred times a minute.")
+    await flush()
+
+    expect(takes).toHaveLength(1)
+    expect(rec.phase).toBe("recording")
+
+    // Continue line 2 for another 0.6 s and then silence to finish take 2.
+    for (const f of frames(render([voice(0.6), silence(1.2)]))) listener!(f, SR)
+    await flush()
+
+    expect(takes).toHaveLength(2)
+    // Take 2 captured ~0.4 s room-tone preroll + 0.6 s during finishing + 0.6 s after + 0.35 s tail (~1.95 s).
+    expect(takes[1].durationSec).toBeGreaterThan(1.6)
+    expect(takes[1].voicedSec).toBeGreaterThan(1.0)
+    // Opening 0.15 s of take 2 is room-tone preroll, not clipped voice.
+    const opening = takes[1].samples.slice(0, Math.round(0.15 * SR))
+    expect(Math.max(...opening.map(Math.abs))).toBeLessThan(0.01)
+  })
+
+  it("does not mark a take incomplete when the transcript is empty", async () => {
+    let listener: FrameListener | null = null
+    const engine = { subscribe: (f: FrameListener) => ((listener = f), () => (listener = null)) } as unknown as AudioEngine
+    const tagger = { ready: false } as unknown as SoundTagger
+    const local = {
+      status: { live: "ready (wasm)", words: "not loaded" },
+      live: vi.fn(async () => ""),
+    } as unknown as LocalSTT
+
+    const rec = new Recorder(engine, tagger, local, null, { silenceSec: 1, soundThreshold: 0.25, engine: "local" })
+    const takes: FinishedTake[] = []
+    rec.onTake = t => {
+      takes.push(t)
+      rec.arm()
+    }
+    rec.attach()
+    rec.setLine("Your heart beats sixty to one hundred times a minute.")
+    rec.arm()
+
+    for (const f of frames(render([silence(0.6), voice(1.2), silence(1.2)]))) listener!(f, SR)
+    await flush()
+
+    expect(takes).toHaveLength(1)
+    expect(takes[0].liveText).toBe("")
+    expect(takes[0].incomplete).toBe(false)
+  })
+
+  it("marks a take incomplete when real transcript text clearly stops early", async () => {
+    let listener: FrameListener | null = null
+    const engine = { subscribe: (f: FrameListener) => ((listener = f), () => (listener = null)) } as unknown as AudioEngine
+    const tagger = { ready: false } as unknown as SoundTagger
+    const local = {
+      status: { live: "ready (wasm)", words: "not loaded" },
+      live: vi.fn(async () => "Your heart"),
+    } as unknown as LocalSTT
+
+    const rec = new Recorder(engine, tagger, local, null, { silenceSec: 1, soundThreshold: 0.25, engine: "local" })
+    const takes: FinishedTake[] = []
+    rec.onTake = t => {
+      takes.push(t)
+      rec.arm()
+    }
+    rec.attach()
+    rec.setLine("Your heart beats sixty to one hundred times a minute.")
+    rec.arm()
+
+    for (const f of frames(render([silence(0.6), voice(1.0), silence(1.2)]))) listener!(f, SR)
+    await flush()
+
+    expect(takes).toHaveLength(1)
+    expect(takes[0].incomplete).toBe(true)
+  })
+
+  it("keeps browser STT running across takes and resets text per take", async () => {
+    let listener: FrameListener | null = null
+    const engine = { subscribe: (f: FrameListener) => ((listener = f), () => (listener = null)) } as unknown as AudioEngine
+    const tagger = { ready: false } as unknown as SoundTagger
+    const browser = {
+      supported: true,
+      onText: null as ((t: string) => void) | null,
+      start: vi.fn(),
+      stop: vi.fn(),
+      reset: vi.fn(),
+    } as unknown as BrowserSTT
+
+    const rec = new Recorder(engine, tagger, null, browser, { silenceSec: 1, soundThreshold: 0.25, engine: "browser" })
+    const takes: FinishedTake[] = []
+    rec.onTake = t => {
+      takes.push(t)
+      rec.arm()
+    }
+    rec.attach()
+    rec.setLine("Your heart beats sixty to one hundred times a minute.")
+    rec.arm()
+
+    // Started immediately on arm().
+    expect(browser.start).toHaveBeenCalledTimes(1)
+    expect(browser.stop).not.toHaveBeenCalled()
+
+    for (const f of frames(render([silence(0.6), voice(1.0), silence(1.2), voice(1.0), silence(1.2)]))) listener!(f, SR)
+    await flush()
+
+    expect(takes).toHaveLength(2)
+    // Never stopped between takes; reset on each take.
+    expect(browser.stop).not.toHaveBeenCalled()
+    expect(browser.reset).toHaveBeenCalled()
+
+    rec.disarm()
+    expect(browser.stop).toHaveBeenCalledTimes(1)
   })
 })

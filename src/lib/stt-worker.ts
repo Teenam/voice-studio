@@ -46,9 +46,49 @@ function load(kind: Kind) {
   return pipes[kind]!
 }
 
-let busyLive = false
+type Job = { id: number; audio: Float32Array }
 
-self.onmessage = async (e: MessageEvent) => {
+let busyLive = false
+const liveQueue: Job[] = []
+let busyWords = false
+const wordsQueue: Job[] = []
+
+async function runJob(kind: Kind, job: Job) {
+  try {
+    const p = await load(kind)
+    const out = (await p(job.audio, kind === "words" ? { return_timestamps: "word" } : {})) as {
+      text: string
+      chunks?: { text: string; timestamp: [number, number | null] }[]
+    }
+    self.postMessage({ type: "result", id: job.id, kind, text: out.text ?? "", chunks: out.chunks ?? [] })
+  } catch (err) {
+    self.postMessage({ type: "error", id: job.id, kind, message: String((err as Error)?.message ?? err) })
+  }
+}
+
+async function drainLive() {
+  busyLive = true
+  try {
+    while (liveQueue.length > 0) {
+      await runJob("live", liveQueue.shift()!)
+    }
+  } finally {
+    busyLive = false
+  }
+}
+
+async function drainWords() {
+  busyWords = true
+  try {
+    while (wordsQueue.length > 0) {
+      await runJob("words", wordsQueue.shift()!)
+    }
+  } finally {
+    busyWords = false
+  }
+}
+
+self.onmessage = (e: MessageEvent) => {
   const msg = e.data
   if (msg.type === "load") {
     load(msg.kind as Kind).catch(() => {})
@@ -57,21 +97,15 @@ self.onmessage = async (e: MessageEvent) => {
   if (msg.type === "transcribe") {
     const kind = msg.kind as Kind
     if (kind === "live") {
-      if (busyLive) return self.postMessage({ type: "skipped", id: msg.id })
-      busyLive = true
-    }
-    try {
-      const p = await load(kind)
-      const audio = msg.audio as Float32Array
-      const out = (await p(audio, kind === "words" ? { return_timestamps: "word" } : {})) as {
-        text: string
-        chunks?: { text: string; timestamp: [number, number | null] }[]
+      if (!msg.priority && (busyLive || liveQueue.length > 0)) {
+        self.postMessage({ type: "skipped", id: msg.id, kind })
+        return
       }
-      self.postMessage({ type: "result", id: msg.id, kind, text: out.text ?? "", chunks: out.chunks ?? [] })
-    } catch (err) {
-      self.postMessage({ type: "error", id: msg.id, kind, message: String((err as Error)?.message ?? err) })
-    } finally {
-      if (kind === "live") busyLive = false
+      liveQueue.push({ id: msg.id, audio: msg.audio as Float32Array })
+      if (!busyLive) void drainLive()
+    } else {
+      wordsQueue.push({ id: msg.id, audio: msg.audio as Float32Array })
+      if (!busyWords) void drainWords()
     }
   }
 }
