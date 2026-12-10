@@ -11,6 +11,8 @@ export const Prompter = memo(function Prompter(props: {
   takes: Take[]
   current: number
   tokenIndex: number
+  ghostTokenIndex: number
+  restartSeq: number
   recording: boolean
   fontSize: number
   showNotes: boolean
@@ -22,6 +24,18 @@ export const Prompter = memo(function Prompter(props: {
   // Spacers sized so the first and last lines can reach the middle and no further: the script
   // never scrolls up and out of view, leaving an empty screen under the last line.
   const [pad, setPad] = useState({ top: 0, bottom: 0 })
+  const [ghost, setGhost] = useState<{ lineId: string; upto: number } | null>(null)
+  const curLineId = props.lines[props.current]?.id ?? null
+
+  useEffect(() => {
+    if (!props.restartSeq || props.ghostTokenIndex < 0 || !curLineId || !props.recording) {
+      setGhost(null)
+      return
+    }
+    setGhost({ lineId: curLineId, upto: props.ghostTokenIndex })
+    const timer = setTimeout(() => setGhost(null), 1500)
+    return () => clearTimeout(timer)
+  }, [props.restartSeq, props.ghostTokenIndex, curLineId, props.recording])
 
   const setRef = useCallback((i: number, el: HTMLDivElement | null) => {
     refs.current[i] = el
@@ -86,6 +100,8 @@ export const Prompter = memo(function Prompter(props: {
             role={role}
             selected={props.selectedId === line.id}
             tokenIndex={isCur ? props.tokenIndex : -1}
+            ghostTokenIndex={isCur && ghost?.lineId === line.id ? ghost.upto : -1}
+            recording={isCur && props.recording}
             takeCount={info?.count ?? 0}
             chosen={info?.chosen}
             showNotes={props.showNotes}
@@ -105,14 +121,18 @@ const PrompterLine = memo(function PrompterLine(props: {
   role: "current" | "past" | "future"
   selected: boolean
   tokenIndex: number
+  ghostTokenIndex: number
+  recording: boolean
   takeCount: number
   chosen: Take | undefined
   showNotes: boolean
   onSelect: (i: number) => void
   setRef: (i: number, el: HTMLDivElement | null) => void
 }) {
-  const { line, index, role, selected, tokenIndex, takeCount, chosen, showNotes, onSelect, setRef } = props
+  const { line, index, role, selected, tokenIndex, ghostTokenIndex, recording, takeCount, chosen, showNotes, onSelect, setRef } = props
   const stale = chosen && chosen.lineText !== line.text
+  const displayCount = recording && takeCount > 0 ? takeCount + 1 : takeCount
+  const badgeTone = stale ? "warn" : recording && takeCount > 0 ? "dim" : chosen?.incomplete ? "dim" : "ok"
   const cls = ["line", role, selected ? "selected" : ""].join(" ")
   return (
     <div
@@ -122,22 +142,22 @@ const PrompterLine = memo(function PrompterLine(props: {
     >
       <div className="gutter">
         <span className="num">{index + 1}</span>
-        {takeCount > 0 && (
-          <span className={"badge " + (stale ? "warn" : chosen?.incomplete ? "dim" : "ok")} title={stale ? "Text changed since this take" : ""}>
+        {displayCount > 0 && (
+          <span className={"badge " + badgeTone} title={stale ? "Text changed since this take" : ""}>
             <Icon name={stale ? "refresh" : chosen?.kept ? "star" : "check"} size={11} fill={!stale && !!chosen?.kept} />
-            {takeCount}
+            {displayCount}
           </span>
         )}
       </div>
       <div className="text">
-        <Tokens text={line.text} upto={tokenIndex} />
+        <Tokens text={line.text} upto={tokenIndex} ghostUpto={ghostTokenIndex} />
         {showNotes && line.note && <div className="note">{line.note}</div>}
       </div>
     </div>
   )
 })
 
-const Tokens = memo(function Tokens({ text, upto }: { text: string; upto: number }) {
+const Tokens = memo(function Tokens({ text, upto, ghostUpto }: { text: string; upto: number; ghostUpto: number }) {
   const tokens = useMemo(() => lineTokens(text), [text])
   return (
     <>
@@ -156,8 +176,9 @@ const Tokens = memo(function Tokens({ text, upto }: { text: string; upto: number
               )}
             </span>
           )
+        const cls = i <= upto ? "tok read" : i <= ghostUpto ? "tok ghost" : "tok"
         return (
-          <span key={i} className={i <= upto ? "read" : undefined}>
+          <span key={i} className={cls}>
             {t.value}
           </span>
         )

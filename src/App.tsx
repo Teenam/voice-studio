@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AudioEngine, listInputs } from "./lib/audio-engine"
 import { isMobileDevice } from "./lib/device"
-import { Recorder, type FinishedTake, type PrompterState } from "./lib/recorder"
+import { Recorder, type AdvanceEvent, type FinishedTake, type PrompterState } from "./lib/recorder"
 import { SoundTagger } from "./lib/sound-tagger"
 import { BrowserSTT, LocalSTT, type ModelStatus } from "./lib/stt"
 import { db, requestPersistence, uid } from "./lib/storage"
@@ -33,7 +33,7 @@ function modelDownloadMb(s: S, mobile: boolean) {
   return lo === hi ? `${lo}` : `${lo}–${hi}`
 }
 
-const idlePrompter: PrompterState = { phase: "idle", tokenIndex: -1 }
+const idlePrompter: PrompterState = { phase: "idle", tokenIndex: -1, ghostTokenIndex: -1, restartSeq: 0 }
 
 export default function App() {
   const isMobile = useMemo(() => isMobileDevice(), [])
@@ -147,7 +147,12 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    E.rec.opts = { silenceSec: settings.silenceSec, soundThreshold: settings.soundThreshold, engine: settings.engine }
+    E.rec.opts = {
+      silenceSec: settings.silenceSec,
+      soundThreshold: settings.soundThreshold,
+      engine: settings.engine,
+      autoAdvance: settings.autoAdvance,
+    }
     if (loaded) db.saveSettings(settings)
   }, [settings, loaded, E])
 
@@ -172,7 +177,7 @@ export default function App() {
   }, [takes, version, loaded, S])
 
   useEffect(() => {
-    if (version) E.rec.setLine(version.lines[current]?.text ?? "")
+    if (version) E.rec.setLineWindow(version.lines, current)
   }, [version, current, E])
 
   const flash = (m: string, ms = 4000) => {
@@ -210,11 +215,24 @@ export default function App() {
   }
 
   // ---- Takes ----
+  const onAdvance = useCallback((ev: AdvanceEvent) => {
+    const { version } = st.current
+    if (!version) return
+    if (version.lines[ev.toIndex]?.id !== ev.toLineId) return
+    st.current.current = ev.toIndex
+    setCurrent(ev.toIndex)
+  }, [])
+  useEffect(() => {
+    E.rec.onAdvance = onAdvance
+  }, [E, onAdvance])
+
   const onTake = useCallback(
     (ft: FinishedTake) => {
       const { project, version, takes, current, settings } = st.current
       if (!project || !version) return
-      const line = version.lines[current]
+      const lineIdx = ft.lineId ? version.lines.findIndex(l => l.id === ft.lineId) : current
+      const resolvedIdx = lineIdx >= 0 ? lineIdx : current
+      const line = version.lines[resolvedIdx]
       if (!line) return
       const n = takes.filter(t => t.lineId === line.id).length + 1
       const words = ft.liveText ? ft.liveText.split(/\s+/).length : 0
@@ -240,29 +258,31 @@ export default function App() {
       }
       st.current.takes = [...takes, take]
       setTakes(ts => [...ts, take])
-      if (ft.incomplete) {
+      if (ft.flowCut) {
+        setMessage(ft.isRestart ? `Line ${resolvedIdx + 1} — take ${n + 1}` : `Line ${resolvedIdx + 1}, take ${n} saved`)
+      } else if (ft.incomplete) {
         setMessage(
           ft.incompleteReason === "loading"
             ? "Voice model still loading — tap the next line to move on"
             : ft.incompleteReason === "unmatched"
-              ? `Didn't catch the words — read line ${current + 1} again`
-              : `Line ${current + 1} stopped early (take ${n} kept) — read it again`,
+              ? `Didn't catch the words — read line ${resolvedIdx + 1} again`
+              : `Line ${resolvedIdx + 1} stopped early (take ${n} kept) — read it again`,
         )
         E.rec.arm()
-      } else if (settings.autoAdvance) {
-        if (current + 1 < version.lines.length) {
-          const next = current + 1
+      } else if (settings.autoAdvance && resolvedIdx === st.current.current) {
+        if (resolvedIdx + 1 < version.lines.length) {
+          const next = resolvedIdx + 1
           st.current.current = next
           setCurrent(next)
-          E.rec.setLine(version.lines[next].text)
-          setMessage(`Line ${current + 1}, take ${n} saved`)
+          E.rec.setLineWindow(version.lines, next)
+          setMessage(`Line ${resolvedIdx + 1}, take ${n} saved`)
           E.rec.arm()
         } else {
           setMessage("Last line done — export when ready")
           E.rec.disarm()
         }
       } else {
-        setMessage(`Take ${n} saved`)
+        setMessage(resolvedIdx === st.current.current ? `Take ${n} saved` : `Line ${resolvedIdx + 1}, take ${n} saved`)
       }
       // Persist audio + metadata and run word alignment in the background so the next line starts immediately.
       void (async () => {
@@ -331,7 +351,7 @@ export default function App() {
     setPrompter(idlePrompter)
   }
   const toggleMic = () => (micOn ? stopMic() : startMic())
-  if (import.meta.env.DEV) (window as unknown as { __vs: object }).__vs = { startFile: (b: Blob) => stopMic().then(() => startMic(b as File)), E }
+  if (import.meta.env.DEV) (window as unknown as { __vs: object }).__vs = { startFile: (b: Blob) => stopMic().then(() => startMic(b as File)), E, getState: () => st.current }
 
   const tap = () => {
     if (!micOn) return
@@ -569,6 +589,8 @@ export default function App() {
           takes={takes}
           current={current}
           tokenIndex={prompter.phase === "recording" || prompter.phase === "finishing" ? prompter.tokenIndex : -1}
+          ghostTokenIndex={prompter.phase === "recording" ? prompter.ghostTokenIndex : -1}
+          restartSeq={prompter.restartSeq}
           recording={prompter.phase === "recording"}
           fontSize={settings.fontSize}
           showNotes={showNotes}
