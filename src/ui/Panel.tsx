@@ -80,7 +80,7 @@ function TakeRow(props: { take: Take; line: ScriptLine; chosen: boolean; onTakeC
   }, [t.id])
   const stale = t.lineText !== props.line.text
   return (
-    <div className={"take " + (props.chosen ? "chosen" : "")}>
+    <div className={"take " + (props.chosen ? "chosen" : "") + (t.incomplete ? " incomplete" : "")}>
       <div className="take-head">
         <b>Take {t.n}</b> · {t.durationSec.toFixed(1)} s{t.wpm ? ` · ${t.wpm} wpm` : ""}
         {t.incomplete && <span className="pill dim">stopped early</span>}

@@ -8,7 +8,7 @@ export const TIMELINE_SCHEMA = "voice-studio/timeline@1"
 
 /** The take used for each line: the newest kept take, else the newest complete take, else the newest. */
 export function chosenTake(takes: Take[], lineId: string): Take | undefined {
-  const mine = takes.filter(t => t.lineId === lineId).sort((a, b) => b.createdAt - a.createdAt)
+  const mine = takes.filter(t => t.lineId === lineId).sort((a, b) => b.createdAt - a.createdAt || b.n - a.n)
   return mine.find(t => t.kept) ?? mine.find(t => !t.incomplete) ?? mine[0]
 }
 

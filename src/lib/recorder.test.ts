@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest"
 import type { AudioEngine, FrameListener } from "./audio-engine"
 import type { SoundTagger } from "./sound-tagger"
 import type { BrowserSTT, LocalSTT } from "./stt"
-import { Recorder, type FinishedTake, type RecorderOptions } from "./recorder"
+import { Recorder, type AdvanceEvent, type FinishedTake, type RecorderOptions, type RestartEvent } from "./recorder"
+import type { ScriptLine } from "./types"
 import { encodeWav } from "./wav"
 import { SR, frames, readWav24, render, silence, voice, type Segment } from "../test/signals"
 
@@ -448,5 +449,289 @@ describe("live STT, finishing preroll, and incomplete gate", () => {
 
     rec.disarm()
     expect(browser.stop).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("continuous flow mode", () => {
+  /** Feed frames one by one, letting resolved mock STT promises settle between frames. */
+  async function feedAsync(listener: FrameListener, segments: Segment[], onFrameTime?: (tSec: number) => void) {
+    let t = 0
+    for (const f of frames(render(segments))) {
+      listener(f, SR)
+      t += f.length / SR
+      onFrameTime?.(t)
+      await Promise.resolve()
+      await Promise.resolve()
+    }
+    await flush()
+  }
+
+  it("cuts 3 continuously read lines into 3 complete takes with correct lineIds and cut positions near the gaps", async () => {
+    let listener: FrameListener | null = null
+    const engine = { subscribe: (f: FrameListener) => ((listener = f), () => (listener = null)) } as unknown as AudioEngine
+    const tagger = { ready: false } as unknown as SoundTagger
+
+    const script: ScriptLine[] = [
+      { id: "l1", text: "My neighbour's cat has never once been on time." },
+      { id: "l2", text: "Breakfast is at seven. He shows up at seven forty-five." },
+      { id: "l3", text: "Ugh. Every single day." },
+    ]
+
+    // Audio timeline:
+    //   0.00..0.40  silence (preroll)
+    //   0.40..2.20  line 1 voice (1.8s)
+    //   2.20..2.45  gap 1 (0.25s, center = 2.325s)
+    //   2.45..4.45  line 2 voice (2.0s)
+    //   4.45..4.70  gap 2 (0.25s, center = 4.575s)
+    //   4.70..6.10  line 3 voice (1.4s)
+    //   6.10..7.40  trailing silence (1.3s -> finishes line 3)
+    const segments: Segment[] = [
+      silence(0.4),
+      voice(1.8),
+      silence(0.25),
+      voice(2.0),
+      silence(0.25),
+      voice(1.4),
+      silence(1.3),
+    ]
+
+    let simT = 0
+    let currentLineIdx = 0
+    const local = {
+      status: { live: "ready (wasm)", words: "not loaded" },
+      live: vi.fn(async (_audio: Float32Array, priority = false) => {
+        if (priority) return "Ugh every single day"
+        if (currentLineIdx === 0) {
+          if (simT < 1.6) return "My neighbor's cat has never"
+          if (simT < 2.9) return "My neighbor's cat has never once been on time"
+          return "My neighbor's cat has never once been on time Breakfast is at"
+        }
+        if (currentLineIdx === 1) {
+          if (simT < 4.1) return "Breakfast is at 7:00 he shows up"
+          if (simT < 5.2) return "Breakfast is at 7:00 he shows up at 7:45"
+          return "Breakfast is at 7:00 he shows up at 7:45 uh every single"
+        }
+        return "Ugh every single day"
+      }),
+    } as unknown as LocalSTT
+
+    const rec = new Recorder(engine, tagger, local, null, { silenceSec: 1, soundThreshold: 0.25, engine: "local" })
+    const takes: FinishedTake[] = []
+    const advances: AdvanceEvent[] = []
+    rec.onAdvance = ev => {
+      advances.push(ev)
+      currentLineIdx = ev.toIndex
+      rec.setLineWindow(script, ev.toIndex)
+    }
+    rec.onTake = t => {
+      takes.push(t)
+      if (!t.flowCut) rec.arm()
+    }
+    rec.attach()
+    rec.setLineWindow(script, 0)
+    rec.arm()
+
+    await feedAsync(listener!, segments, t => (simT = t))
+
+    expect(advances).toHaveLength(2)
+    expect(advances[0].toLineId).toBe("l2")
+    expect(advances[1].toLineId).toBe("l3")
+
+    expect(takes).toHaveLength(3)
+    expect(takes.map(t => t.lineId)).toEqual(["l1", "l2", "l3"])
+    expect(takes.every(t => !t.incomplete)).toBe(true)
+
+    // Session time starts when preroll enters recording (~0.00..0.08s offset for 2 speaking frames),
+    // so true gaps in session time are around 2.32s and 4.57s; cut points must land within 0.2s.
+    expect(Math.abs(takes[0].cutAtSec! - 2.325)).toBeLessThan(0.2)
+    expect(Math.abs(takes[1].cutAtSec! - 4.575)).toBeLessThan(0.2)
+    // Finished take transcripts carry only the words up to the cut.
+    expect(takes[0].liveText.toLowerCase()).not.toContain("breakfast")
+    expect(takes[1].liveText.toLowerCase()).toContain("breakfast")
+    expect(takes[1].liveText.toLowerCase()).not.toContain("every")
+  })
+
+  it("handles a mid-line restart as 1 incomplete + 1 complete take on the same line", async () => {
+    let listener: FrameListener | null = null
+    const engine = { subscribe: (f: FrameListener) => ((listener = f), () => (listener = null)) } as unknown as AudioEngine
+    const tagger = { ready: false } as unknown as SoundTagger
+
+    const script: ScriptLine[] = [
+      { id: "l1", text: "My neighbour's cat has never once been on time." },
+      { id: "l2", text: "Breakfast is at seven." },
+    ]
+
+    // 0.4s preroll + 1.4s partial read + 0.25s pause + 2.0s full read + 1.3s trailing silence
+    const segments: Segment[] = [silence(0.4), voice(1.4), silence(0.25), voice(2.0), silence(1.3)]
+
+    let simT = 0
+    let restarted = false
+    const local = {
+      status: { live: "ready (wasm)", words: "not loaded" },
+      live: vi.fn(async (_audio: Float32Array, priority = false) => {
+        if (priority) return "My neighbor's cat has never once been on time"
+        if (!restarted) {
+          if (simT < 2.4) return "My neighbor's cat has never"
+          return "My neighbor's cat has never my neighbor's cat"
+        }
+        return "My neighbor's cat has never once been on time"
+      }),
+    } as unknown as LocalSTT
+
+    const rec = new Recorder(engine, tagger, local, null, { silenceSec: 1, soundThreshold: 0.25, engine: "local" })
+    const takes: FinishedTake[] = []
+    const restarts: RestartEvent[] = []
+    const advances: AdvanceEvent[] = []
+    rec.onAdvance = ev => advances.push(ev)
+    rec.onRestart = ev => {
+      restarts.push(ev)
+      restarted = true
+    }
+    rec.onTake = t => {
+      takes.push(t)
+      if (!t.flowCut) rec.arm()
+    }
+    rec.attach()
+    rec.setLineWindow(script, 0)
+    rec.arm()
+
+    await feedAsync(listener!, segments, t => (simT = t))
+
+    expect(advances).toHaveLength(0)
+    expect(restarts).toHaveLength(1)
+    expect(restarts[0].lineId).toBe("l1")
+    expect(takes).toHaveLength(2)
+    expect(takes[0].lineId).toBe("l1")
+    expect(takes[0].incomplete).toBe(true)
+    expect(takes[0].isRestart).toBe(true)
+    expect(takes[1].lineId).toBe("l1")
+    expect(takes[1].incomplete).toBe(false)
+    // Cut landed near the 0.25s pause at 1.80..2.05s (midpoint ~1.925s).
+    expect(Math.abs(takes[0].cutAtSec! - 1.925)).toBeLessThan(0.25)
+  })
+
+  it("never advances on noise or unrelated ad-libs in flow mode", async () => {
+    let listener: FrameListener | null = null
+    const engine = { subscribe: (f: FrameListener) => ((listener = f), () => (listener = null)) } as unknown as AudioEngine
+    const tagger = { ready: false } as unknown as SoundTagger
+
+    const script: ScriptLine[] = [
+      { id: "l1", text: "My neighbour's cat has never once been on time." },
+      { id: "l2", text: "Breakfast is at seven." },
+    ]
+    const local = {
+      status: { live: "ready (wasm)", words: "not loaded" },
+      live: vi.fn(async () => ""),
+    } as unknown as LocalSTT
+
+    const rec = new Recorder(engine, tagger, local, null, { silenceSec: 1, soundThreshold: 0.25, engine: "local" })
+    const takes: FinishedTake[] = []
+    const advances: AdvanceEvent[] = []
+    rec.onAdvance = ev => advances.push(ev)
+    rec.onTake = t => {
+      takes.push(t)
+      rec.arm()
+    }
+    rec.attach()
+    rec.setLineWindow(script, 0)
+    rec.arm()
+
+    await feedAsync(listener!, [silence(0.5), voice(1.5), silence(1.3)])
+
+    expect(advances).toHaveLength(0)
+    expect(takes).toHaveLength(1)
+    expect(takes[0].incomplete).toBe(true)
+    expect(takes[0].incompleteReason).toBe("unmatched")
+  })
+
+  it("does not split a line containing [pause] on a 1.5 s silence in flow mode", async () => {
+    let listener: FrameListener | null = null
+    const engine = { subscribe: (f: FrameListener) => ((listener = f), () => (listener = null)) } as unknown as AudioEngine
+    const tagger = { ready: false } as unknown as SoundTagger
+
+    const script: ScriptLine[] = [
+      { id: "l1", text: "Nobody checks [pause] the label." },
+      { id: "l2", text: "Next sentence starts here." },
+    ]
+    let simT = 0
+    const local = {
+      status: { live: "ready (wasm)", words: "not loaded" },
+      live: vi.fn(async () => (simT < 2.8 ? "Nobody checks" : "Nobody checks the label")),
+    } as unknown as LocalSTT
+
+    const rec = new Recorder(engine, tagger, local, null, { silenceSec: 1, soundThreshold: 0.25, engine: "local" })
+    const takes: FinishedTake[] = []
+    rec.onTake = t => {
+      takes.push(t)
+      rec.arm()
+    }
+    rec.attach()
+    rec.setLineWindow(script, 0)
+    rec.arm()
+
+    // 1.5s mid-line pause is < 2.5s so it stays one take; 2.8s trailing silence finishes it.
+    await feedAsync(listener!, [silence(0.4), voice(1.0), silence(1.5), voice(1.0), silence(2.8)], t => (simT = t))
+
+    expect(takes).toHaveLength(1)
+    expect(takes[0].incomplete).toBe(false)
+    expect(takes[0].durationSec).toBeGreaterThan(3.4)
+  })
+
+  it("keeps an audible ending tag ([sigh]) inside the earlier take", async () => {
+    let listener: FrameListener | null = null
+    const engine = { subscribe: (f: FrameListener) => ((listener = f), () => (listener = null)) } as unknown as AudioEngine
+    const tagger = { ready: false } as unknown as SoundTagger
+
+    const script: ScriptLine[] = [
+      { id: "l1", text: "So last week, she moved breakfast to eight. [sigh]" },
+      { id: "l2", text: "Boom. Seven forty-five. Waiting at the door." },
+    ]
+    // 0.4s preroll + 1.6s line 1 words (0.4..2.0) + 0.2s gap1 (2.0..2.2) + 0.35s sigh (2.2..2.55)
+    // + 0.2s gap2 (2.55..2.75) + 1.5s line 2 (2.75..4.25) + 1.3s trailing silence
+    const segments: Segment[] = [
+      silence(0.4),
+      voice(1.6),
+      silence(0.2),
+      voice(0.35),
+      silence(0.2),
+      voice(1.5),
+      silence(1.3),
+    ]
+
+    let simT = 0
+    let idx = 0
+    const local = {
+      status: { live: "ready (wasm)", words: "not loaded" },
+      live: vi.fn(async (_audio: Float32Array, priority = false) => {
+        if (priority) return "Boom seven forty five waiting at the door"
+        if (idx === 0) {
+          if (simT < 3.55) return "So last week she moved breakfast to eight"
+          return "So last week she moved breakfast to eight Boom seven forty five"
+        }
+        return "Boom seven forty five waiting at the door"
+      }),
+    } as unknown as LocalSTT
+
+    const rec = new Recorder(engine, tagger, local, null, { silenceSec: 1, soundThreshold: 0.25, engine: "local" })
+    const takes: FinishedTake[] = []
+    rec.onAdvance = ev => {
+      idx = ev.toIndex
+      rec.setLineWindow(script, ev.toIndex)
+    }
+    rec.onTake = t => {
+      takes.push(t)
+      if (!t.flowCut) rec.arm()
+    }
+    rec.attach()
+    rec.setLineWindow(script, 0)
+    rec.arm()
+
+    await feedAsync(listener!, segments, t => (simT = t))
+
+    expect(takes).toHaveLength(2)
+    expect(takes[0].lineId).toBe("l1")
+    // Cut must land in gap2 (~2.55..2.75s), after the sigh (2.2..2.55s), not in gap1 (~2.1s).
+    expect(takes[0].cutAtSec!).toBeGreaterThan(2.45)
+    expect(takes[0].cutAtSec!).toBeLessThan(2.85)
   })
 })

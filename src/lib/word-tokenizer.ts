@@ -4,6 +4,8 @@ export type TextElement = {
   index: number
 }
 
+const WORD_CHAR = /[A-Za-zÀ-ÿА-Яа-я0-9_]/
+
 export const tokenize = (text: string | null) => {
   const results: TextElement[] = []
 
@@ -24,8 +26,10 @@ export const tokenize = (text: string | null) => {
       s =
         hintLength > 0 ? text.substring(i, i + hintLength + 1) : s.substring(i)
       inToken = false
+    } else if ((s === "'" || s === "’") && i > 0 && i + 1 < text.length) {
+      inToken = WORD_CHAR.test(text[i - 1]) && WORD_CHAR.test(text[i + 1])
     } else {
-      inToken = /[A-Za-zÀ-ÿА-Яа-я0-9_]/.test(s)
+      inToken = WORD_CHAR.test(s)
     }
 
     if (current === null) {
