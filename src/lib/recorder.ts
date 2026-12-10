@@ -43,6 +43,7 @@ export interface FinishedTake {
   sounds: SoundEvent[]
   liveText: string
   incomplete: boolean
+  incompleteReason?: "loading" | "unmatched" | "early"
   voicedSec: number
   durationSec: number
 }
@@ -69,6 +70,7 @@ const COMPLETE_AT = 0.5
 const LIVE_WIN_SEC = 7
 const FINAL_WIN_SEC = 8
 const FIRST_LIVE_AT = 0.5
+const FINAL_LIVE_TIMEOUT_MS = 6000
 
 export class Recorder {
   phase: Phase = "idle"
@@ -443,7 +445,7 @@ export class Recorder {
     if (this._opts.engine === "local" && this.hasEngine()) {
       const maxFinal = 16000 * FINAL_WIN_SEC
       const finalAudio = audio16k.length > maxFinal ? audio16k.subarray(audio16k.length - maxFinal).slice() : audio16k
-      const text = await this.local!.live(finalAudio, true)
+      const text = await withTimeout(this.local!.live(finalAudio, true), FINAL_LIVE_TIMEOUT_MS)
       if (this.phase !== "finishing" || this.takeGen !== gen) {
         // Mic turned off while the last transcription ran: the take was already complete, keep it.
         if (voicedSec >= MIN_VOICED_SEC) {
@@ -466,13 +468,20 @@ export class Recorder {
     const heardTokens = snapLiveText ? lineTokens(digitsToWords(snapLiveText)).filter(t => t.type === "TOKEN") : []
     const hasUsableText = heardTokens.length > 0 && snapTokenIndex >= 0
     const prog = progressOf(snapTokens, snapTokenCount, snapTokenIndex)
-    const incomplete =
-      !forcedComplete &&
-      this.hasEngine() &&
-      snapTokenCount >= 3 &&
-      hasUsableText &&
-      prog < COMPLETE_AT &&
-      heardTokens.length < snapTokenCount * 0.6
+    let incomplete = false
+    let incompleteReason: FinishedTake["incompleteReason"]
+    if (!forcedComplete && this._opts.engine !== "off") {
+      if (!this.hasEngine()) {
+        incomplete = true
+        incompleteReason = "loading"
+      } else if (snapTokenCount > 0 && !hasUsableText) {
+        incomplete = true
+        incompleteReason = "unmatched"
+      } else if (snapTokenCount >= 3 && prog < COMPLETE_AT && heardTokens.length < snapTokenCount * 0.6) {
+        incomplete = true
+        incompleteReason = "early"
+      }
+    }
 
     const take: FinishedTake = {
       samples,
@@ -482,6 +491,7 @@ export class Recorder {
       sounds,
       liveText: snapLiveText,
       incomplete,
+      incompleteReason,
       voicedSec,
       durationSec: round(samples.length / sr, 3),
     }
@@ -536,6 +546,22 @@ function progressOf(tokens: TextElement[], tokenCount: number, tokenIndex: numbe
   if (tokenIndex < 0 || !tokenCount) return 0
   const done = tokens.slice(0, tokenIndex + 1).filter(t => t.type === "TOKEN").length
   return done / tokenCount
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => resolve(null), ms)
+    promise.then(
+      v => {
+        clearTimeout(timer)
+        resolve(v)
+      },
+      () => {
+        clearTimeout(timer)
+        resolve(null)
+      },
+    )
+  })
 }
 
 const round = (x: number, d: number) => Math.round(x * 10 ** d) / 10 ** d

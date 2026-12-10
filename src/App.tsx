@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AudioEngine, listInputs } from "./lib/audio-engine"
+import { isMobileDevice } from "./lib/device"
 import { Recorder, type FinishedTake, type PrompterState } from "./lib/recorder"
 import { SoundTagger } from "./lib/sound-tagger"
 import { BrowserSTT, LocalSTT, type ModelStatus } from "./lib/stt"
@@ -23,17 +24,20 @@ import { Icon } from "./ui/Icon"
 import { Picker } from "./ui/Picker"
 
 /** Speech models still to fetch on first start, as a "low–high" MB range, or "" if none. */
-function modelDownloadMb(s: S) {
-  const live = s.engine === "local" ? [60, 155] : [0, 0] // Moonshine; WebGPU build is the larger
+function modelDownloadMb(s: S, mobile: boolean) {
+  const live = s.engine === "local" ? (mobile ? [28, 28] : [60, 155]) : [0, 0] // Moonshine tiny on phone, base on desktop (WebGPU is larger)
   const words = s.wordTimes ? 77 : 0 // Whisper base.en
   if (!live[1] && !words) return ""
-  return `${4 + live[0] + words}–${4 + live[1] + words}` // + 4 MB YAMNet sound tags
+  const lo = 4 + live[0] + words // + 4 MB YAMNet sound tags
+  const hi = 4 + live[1] + words
+  return lo === hi ? `${lo}` : `${lo}–${hi}`
 }
 
 const idlePrompter: PrompterState = { phase: "idle", tokenIndex: -1 }
 
 export default function App() {
-  const [settings, setSettings] = useState<S>(defaultSettings)
+  const isMobile = useMemo(() => isMobileDevice(), [])
+  const [settings, setSettings] = useState<S>(() => (isMobile ? { ...defaultSettings, wordTimes: false } : defaultSettings))
   const [loaded, setLoaded] = useState(false)
   const [projects, setProjects] = useState<Project[]>([])
   const [project, setProject] = useState<Project | null>(null)
@@ -62,7 +66,7 @@ export default function App() {
   if (!eng.current) {
     const audio = new AudioEngine()
     const tagger = new SoundTagger()
-    const local = new LocalSTT()
+    const local = new LocalSTT({ mobile: isMobile })
     const browser = new BrowserSTT()
     const rec = new Recorder(audio, tagger, local, browser, { silenceSec: 1, soundThreshold: 0.25, engine: "local" })
     eng.current = { audio, tagger, local, browser, rec }
@@ -76,9 +80,27 @@ export default function App() {
   const st = useRef({ settings, project, version, takes, current })
   st.current = { settings, project, version, takes, current }
 
+  const loadSecondaryModels = useCallback(() => {
+    E.tagger.load()?.then(() => setTagStatus(E.tagger.status))
+    setTagStatus(E.tagger.status)
+    if (st.current.settings.wordTimes) E.local.load("words")
+  }, [E])
+
   useEffect(() => {
     ;(async () => {
       let s = await db.settings()
+      let migrated = false
+      if (isMobile) {
+        if (!s.phoneWordTimesMigrated) {
+          s = { ...s, wordTimes: false, phoneWordTimesMigrated: true }
+          migrated = true
+        }
+        if (s.engine === "browser") {
+          s = { ...s, engine: "local" }
+          migrated = true
+        }
+      }
+      if (migrated) await db.saveSettings(s)
       try {
         const key = await finishSignIn()
         if (key) {
@@ -116,7 +138,10 @@ export default function App() {
     S.onStatus = setSyncStatus
     const online = () => S.schedule(500)
     window.addEventListener("online", online)
-    E.local.onStatus = setModelStatus
+    E.local.onStatus = s => {
+      setModelStatus(s)
+      if (s.live.startsWith("ready")) loadSecondaryModels()
+    }
     E.rec.onPrompterState = setPrompter
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -125,6 +150,10 @@ export default function App() {
     E.rec.opts = { silenceSec: settings.silenceSec, soundThreshold: settings.soundThreshold, engine: settings.engine }
     if (loaded) db.saveSettings(settings)
   }, [settings, loaded, E])
+
+  useEffect(() => {
+    if (micOn && settings.engine === "local") E.local.load("live")
+  }, [micOn, settings.engine, E])
 
   // Where takes go: Drive once signed in with Google, else a GitHub repo if one is set up.
   useEffect(() => {
@@ -212,7 +241,13 @@ export default function App() {
       st.current.takes = [...takes, take]
       setTakes(ts => [...ts, take])
       if (ft.incomplete) {
-        setMessage(`Line ${current + 1} stopped early (take ${n} kept) — read it again`)
+        setMessage(
+          ft.incompleteReason === "loading"
+            ? "Voice model still loading — tap the next line to move on"
+            : ft.incompleteReason === "unmatched"
+              ? `Didn't catch the words — read line ${current + 1} again`
+              : `Line ${current + 1} stopped early (take ${n} kept) — read it again`,
+        )
         E.rec.arm()
       } else if (settings.autoAdvance) {
         if (current + 1 < version.lines.length) {
@@ -235,7 +270,7 @@ export default function App() {
           await db.saveWav(take.id, encodeWav(ft.samples, ft.sampleRate))
           await db.saveTake(take)
           S.schedule()
-          if (settings.wordTimes) {
+          if (settings.wordTimes && (settings.engine !== "local" || E.local.status.live.startsWith("ready"))) {
             E.local.load("words")
             const w = await E.local.words(ft.audio16k)
             if (w && w.length) {
@@ -260,22 +295,25 @@ export default function App() {
   // ---- Mic ----
   const startMic = async (file?: File) => {
     try {
+      const cur = st.current.settings
       if (file) {
         await E.audio.startFile(file)
         E.audio.onEnded = () => setMessage("Test file finished")
       } else {
-        await E.audio.startMic(settings.deviceId || undefined)
+        await E.audio.startMic(cur.deviceId || undefined)
         setInputs(await listInputs())
       }
-      E.tagger.load()?.then(() => setTagStatus(E.tagger.status))
-      setTagStatus(E.tagger.status)
-      if (!settings.modelNoticeSeen) {
-        const mb = modelDownloadMb(settings)
+      if (!cur.modelNoticeSeen) {
+        const mb = modelDownloadMb(cur, isMobile)
         if (mb) flash(`First start downloads the speech models once, about ${mb} MB. On a phone, use Wi-Fi.`, 9000)
         setSettings(s => ({ ...s, modelNoticeSeen: true }))
       }
-      if (settings.engine === "local") E.local.load("live")
-      if (settings.wordTimes) E.local.load("words")
+      if (cur.engine === "local") {
+        if (E.local.status.live.startsWith("ready")) loadSecondaryModels()
+        else E.local.load("live")
+      } else {
+        loadSecondaryModels()
+      }
       E.rec.attach()
       E.rec.arm()
       setMicOn(true)
@@ -309,6 +347,7 @@ export default function App() {
     [E],
   )
   const onDiscard = useCallback(() => E.rec.discard(), [E])
+  const onRetryModel = useCallback(() => E.local.load("live"), [E])
 
   // Keyboard
   useEffect(() => {
@@ -566,13 +605,24 @@ export default function App() {
         ) : null}
       </main>
 
-      <Dock rec={E.rec} micOn={micOn} message={message} onMic={toggleMic} onTap={tap} onDiscard={onDiscard} />
+      <Dock
+        rec={E.rec}
+        micOn={micOn}
+        message={message}
+        engine={settings.engine}
+        modelStatus={modelStatus}
+        onRetryModel={onRetryModel}
+        onMic={toggleMic}
+        onTap={tap}
+        onDiscard={onDiscard}
+      />
 
       {showSettings && (
         <Settings
           settings={settings}
           onChange={setSettings}
           onClose={() => setShowSettings(false)}
+          isMobile={isMobile}
           modelStatus={modelStatus}
           tagStatus={tagStatus}
           inputInfo={E.audio.info ? `${E.audio.info.label} · ${E.audio.info.sampleRate} Hz · browser processing ${E.audio.info.processingOff ? "off" : "partly on"}` : ""}

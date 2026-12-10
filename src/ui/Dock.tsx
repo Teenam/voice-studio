@@ -1,5 +1,7 @@
 import { memo, useEffect, useState } from "react"
 import type { LiveState, Recorder } from "../lib/recorder"
+import type { ModelStatus } from "../lib/stt"
+import type { Settings } from "../lib/types"
 import { Icon } from "./Icon"
 import { findSoundWordsInText } from "../lib/sound-words"
 
@@ -29,6 +31,9 @@ export const Dock = memo(function Dock(props: {
   rec: Recorder
   micOn: boolean
   message: string
+  engine: Settings["engine"]
+  modelStatus: ModelStatus
+  onRetryModel: () => void
   onMic: () => void
   onTap: () => void
   onDiscard: () => void
@@ -44,6 +49,7 @@ export const Dock = memo(function Dock(props: {
   const thr = Math.max(0, Math.min(1, (Math.max(live.floor + 12, -52) + 70) / 70))
   const sw = findSoundWordsInText(live.liveText)
   const tags = dedupe(live.tags)
+  const modelLine = props.engine === "local" ? formatModelStatus(props.modelStatus.live) : null
   return (
     <div className="dock">
       <button className={"mic " + (props.micOn ? "on" : "")} onClick={props.onMic} title="Mic on/off (M)" aria-label={props.micOn ? "Turn mic off" : "Turn mic on"}>
@@ -62,6 +68,19 @@ export const Dock = memo(function Dock(props: {
             <b>{live.wpm ?? "–"}</b> wpm
           </span>
         </div>
+        {modelLine && (
+          <div className="dock-model" title={props.modelStatus.live}>
+            <span className="dock-model-text">{modelLine.text}</span>
+            {modelLine.failed && (
+              <>
+                <span className="dock-model-sep" aria-hidden="true">·</span>
+                <button className="link" onClick={props.onRetryModel}>
+                  Retry
+                </button>
+              </>
+            )}
+          </div>
+        )}
         {props.message && (
           <div className="dock-msg" title={props.message}>
             {props.message}
@@ -123,6 +142,13 @@ function dedupe(tags: LiveState["tags"]) {
   const m = new Map<string, { tag: string; score: number }>()
   for (const t of tags) if (!m.has(t.tag) || m.get(t.tag)!.score < t.score) m.set(t.tag, t)
   return [...m.values()]
+}
+
+function formatModelStatus(status: string): { text: string; failed: boolean } | null {
+  if (!status || status === "not loaded" || status.startsWith("ready")) return null
+  if (status.startsWith("error")) return { text: "Voice model failed", failed: true }
+  const pct = status.match(/(\d+%)/)?.[1]
+  return { text: pct ? `Loading voice model ${pct}` : "Loading voice model…", failed: false }
 }
 
 /** While reading, the newest words matter most, so long heard text keeps its end. */

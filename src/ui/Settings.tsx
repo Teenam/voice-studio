@@ -11,6 +11,7 @@ export function Settings(props: {
   settings: S
   onChange: (s: S) => void
   onClose: () => void
+  isMobile: boolean
   modelStatus: ModelStatus
   tagStatus: string
   inputInfo: string
@@ -29,6 +30,8 @@ export function Settings(props: {
   const [test, setTest] = useState("")
   const [syncTest, setSyncTest] = useState("")
   const [tab, setTab] = useState<SettingsTab>("recording")
+  const engines: S["engine"][] = props.isMobile ? ["local", "off"] : ["local", "browser", "off"]
+  const engineHint = s.engine === "local" && props.isMobile ? "Moonshine tiny, about 30 MB once. Works offline." : ENGINE_HINT[s.engine]
   return (
     <div className="modal" onClick={props.onClose}>
       <div className="sheet settings" onClick={e => e.stopPropagation()}>
@@ -54,7 +57,7 @@ export function Settings(props: {
                 <div className="setting-row">
                   <span>Speech engine</span>
                   <Picker title="Speech engine" label={ENGINE_NAME[s.engine]} value={s.engine} onChange={v => set("engine", v as S["engine"])}>
-                    {(Object.keys(ENGINE_NAME) as S["engine"][]).map(k => (
+                    {engines.map(k => (
                       <option key={k} value={k}>
                         {ENGINE_NAME[k]}
                       </option>
@@ -62,7 +65,7 @@ export function Settings(props: {
                   </Picker>
                 </div>
                 <span className="hint">
-                  {ENGINE_HINT[s.engine]}
+                  {engineHint}
                   {s.engine === "local" && ` Live model: ${props.modelStatus.live}.`}
                 </span>
               </div>
